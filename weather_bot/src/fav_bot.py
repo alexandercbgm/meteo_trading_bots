@@ -126,8 +126,8 @@ class FavSignalMonitor:
             self._save()
             self.logger.info(f"⏭️ [Fav] {icao} {date_str} {snap['slot']}: {bucket['label']} {price}¢ > {self.high:.0f}¢ — день пропущен")
             self.telegram.send_message(
-                f"⏭️ <b>Favorite</b> {_city_tag(name)}\nСтавка <b>{bucket['label']}</b> сразу по <b>{price:.1f}¢</b> — "
-                f"дороже {self.high:.0f}¢, сегодня не покупаем | {poly_link}" + (f"\n{note}" if note else "")
+                f"⏭️ <b>Favorite</b> {_city_tag(name)}\nСтавка <b>{bucket['label']}</b> по <b>{price:.1f}¢</b> не покупаем "
+                f"| {poly_link}" + (f"\n{note}" if note else "")
             )
             return
 
