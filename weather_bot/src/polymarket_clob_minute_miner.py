@@ -57,6 +57,7 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
         self._alert_last_ts = {}       # {problem: time.time()} последнего оповещения
         self._active_problems = set()  # проблемы, о которых уже предупредили и которые ещё не прошли
         self.stats = {}                # {date_utc: {"cycles", "requests", "books_missing", problem: count}} — для сводки
+        self._last_saved = {}          # icao -> {label: (ask_yes, ask_no)} последнего записанного снимка города
 
     # ------------------------------------------------------------------ #
     # Файлы
@@ -276,11 +277,29 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
                 }
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.written_keys.add((date_str, icao, slot))
+        self._last_saved[icao] = {b["label"]: (b["ask_yes"], b["ask_no"]) for b in buckets}
 
-    def fetch_live(self, icaos):
+    def _changed_cents(self, icao, buckets):
+        """Наибольшее изменение цены покупки (ask Yes или ask No) любой корзины относительно последнего записанного
+        снимка города, в центах; появление или исчезновение цены считается изменением на 100¢."""
+        last = self._last_saved.get(icao)
+        if last is None:
+            return 100.0
+        biggest = 0.0
+        for b in buckets:
+            for new, old in zip((b["ask_yes"], b["ask_no"]), last.get(b["label"], (None, None))):
+                if new is None and old is None:
+                    continue
+                diff = 100.0 if (new is None or old is None) else abs(new - old) * 100
+                biggest = max(biggest, diff)
+        return biggest
+
+    def fetch_live(self, icaos, save_change_cents=None):
         """
         Быстрый снимок цен только по городам icaos — для частого мониторинга между минутными проходами (см.
-        fav_bot.py, fast_monitor). В файл НЕ пишется (минутные данные пишет run_cycle). Бакеты — из кэша Gamma,
+        fav_bot.py, fast_monitor). В файл пишется, только если save_change_cents задан и цена покупки (ask Yes или
+        ask No) какой-нибудь корзины изменилась на столько центов или больше от последнего записанного снимка
+        города — тогда запись со slot "HH:MM:SS" рядом с минутными. Бакеты — из кэша Gamma,
         уже собранного минутным проходом; город без кэша пропускается. Возвращает тот же формат, что run_cycle,
         но slot — с секундами ("HH:MM:SS").
         """
@@ -304,8 +323,15 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
                 bid_no, ask_no = self._best_bid_ask(books.get(m["no_token"]))
                 buckets.append({"label": m["label"], "yes_token": m["yes_token"], "no_token": m["no_token"],
                                 "bid_yes": bid_yes, "ask_yes": ask_yes, "bid_no": bid_no, "ask_no": ask_no})
-            result[icao] = {"now_local": now_local, "date": now_local.strftime("%Y-%m-%d"),
-                            "slot": now_local.strftime("%H:%M:%S"), "buckets": buckets}
+            snap = {"now_local": now_local, "date": now_local.strftime("%Y-%m-%d"),
+                    "slot": now_local.strftime("%H:%M:%S"), "buckets": buckets}
+            if save_change_cents is not None:
+                change = self._changed_cents(icao, buckets)
+                if change >= save_change_cents:
+                    self._write_minute(icao, snap["date"], snap["slot"], now_local.isoformat(), buckets)
+                    self._count("fast_saved")
+                    self.logger.info(f"💾 [CLOB-1min] {icao} {snap['slot']}: цена изменилась на {change:.1f}¢ — снимок записан")
+            result[icao] = snap
         return result
 
     def prune_written_keys(self, keep_dates):
@@ -329,7 +355,7 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
                     rec = json.loads(line)
                 except (ValueError, json.JSONDecodeError):
                     continue
-                key = (rec.get("icao"), rec.get("snapshot_slot"))
+                key = (rec.get("icao"), str(rec.get("snapshot_slot"))[:5])  # частые снимки "HH:MM:SS" — в свою минуту
                 if key not in seen:
                     seen.add(key)
                     counts[key[0]] = counts.get(key[0], 0) + 1

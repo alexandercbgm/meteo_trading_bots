@@ -15,8 +15,9 @@ fav_bot.py
    в уведомлении есть пометка.
 3. Частый мониторинг: если у города без сигнала за сегодня самая дорогая корзина уже >= fast_monitor_threshold_cents
    (по умолчанию 70¢, чуть ниже порога покупки), до следующей минуты цены по нему проверяются каждые
-   fast_monitor_interval_sec секунд (15) — без записи в файлы; после сигнала (или пропуска дня) город снова
-   проверяется раз в минуту.
+   fast_monitor_interval_sec секунд (15); в файл такой снимок пишется, только если цена покупки какой-нибудь корзины
+   изменилась на fast_save_change_cents (5¢) и больше от последнего записанного. После сигнала (или пропуска дня)
+   город снова проверяется раз в минуту.
 
 Раз в сутки, сразу после полуночи по Сиэтлу (config.scheduler, как у старого бота): факт Polymarket за прошедший
 день, разрешение открытых позиций, сводки (майнинг, сигналы, торговля) и два отчёта на минутных данных
@@ -245,6 +246,8 @@ class FavBot:
         self._seattle_tz = ZoneInfo(config.scheduler.seattle_timezone)
         self._last_pipeline_date = None
         self.fast_interval_sec = float(getattr(fcfg, "fast_monitor_interval_sec", 15))
+        save = getattr(fcfg, "fast_save_change_cents", None)
+        self.fast_save_change_cents = float(save) if save not in (None, "") else None
         self._hot = set()  # города на частом мониторинге
 
     # ------------------------------------------------------------------ #
@@ -281,8 +284,9 @@ class FavBot:
             lines.append(f"… и ещё {len(partial) - 10} городов с пропусками")
         stats = self.miner.stats.get(date_str, {})
         if stats:
-            problems = [f"{k}: {v}" for k, v in stats.items() if k not in ("cycles", "requests", "books_missing")]
-            lines.append(f"Запросов CLOB: {stats.get('requests', 0)}, пропавших ордербуков: {stats.get('books_missing', 0)}"
+            problems = [f"{k}: {v}" for k, v in stats.items() if k not in ("cycles", "requests", "books_missing", "fast_saved")]
+            lines.append(f"Запросов CLOB: {stats.get('requests', 0)}, пропавших ордербуков: {stats.get('books_missing', 0)}, "
+                         f"частых снимков записано: {stats.get('fast_saved', 0)}"
                          + (f"\nПроблемы API (UTC-сутки): {', '.join(problems)}" if problems else ""))
         return "\n".join(lines)
 
@@ -368,7 +372,7 @@ class FavBot:
                 while self._hot and next_minute - time.time() > self.fast_interval_sec + 1:
                     time.sleep(self.fast_interval_sec)
                     try:
-                        snapshots = self.miner.fetch_live(self._hot)
+                        snapshots = self.miner.fetch_live(self._hot, self.fast_save_change_cents)
                         self.monitor.check(snapshots)
                         self._set_hot(self.monitor.hot_cities(snapshots, self._hot))
                     except Exception as e:
