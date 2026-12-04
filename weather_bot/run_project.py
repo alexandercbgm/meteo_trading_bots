@@ -19,13 +19,26 @@ run_project.ipynb остаётся удобным для интерактивн�
 долгий непрерывный вывод не требуется.
 """
 
+import os
 import sys
 
+import yaml
+
 from src.config import Config
-from src.orchestrator import Orchestrator
 
 if __name__ == "__main__":
     config_path = sys.argv[1] if len(sys.argv) > 1 else "config/config.yaml"
     config = Config(config_path)
-    orchestrator = Orchestrator(config)
-    orchestrator.run()
+    # Бот «Фаворит» (src/fav_bot.py) заменяет старый Orchestrator, если рядом с config.yaml есть
+    # fav_bot.yaml с enabled: true. Старый Orchestrator остаётся в проекте для отката.
+    fav_path = config.resolve_config_path("fav_bot.yaml")
+    fav_enabled = False
+    if os.path.exists(fav_path):
+        with open(fav_path, "r", encoding="utf-8") as f:
+            fav_enabled = bool((yaml.safe_load(f) or {}).get("enabled"))
+    if fav_enabled:
+        from src.fav_bot import FavBot
+        FavBot(config, fav_path).run()
+    else:
+        from src.orchestrator import Orchestrator
+        Orchestrator(config).run()

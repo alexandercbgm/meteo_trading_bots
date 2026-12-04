@@ -171,10 +171,5 @@ CITIES = {
     #          "windy_url": "https://www.windy.com/22.302/114.174?radar,22.301,114.174,16,p:cities"},
 
     # --- НОВЫЕ ГОРОДА 23.08.2026 ---
-    "ZSJN": {"name": "Jinan", "slug": "jinan", "tz": "Asia/Shanghai",
-             "weather_url": "https://www.wunderground.com/hourly/cn/jinan/ZSJN",
-             "windy_url": "https://www.windy.com/36.865/117.203?radar,36.856,117.218,14,p:cities"},
-    "ZHCC": {"name": "Zhengzhou", "slug": "zhengzhou", "tz": "Asia/Shanghai",
-             "weather_url": "https://www.wunderground.com/hourly/cn/zhengzhou/ZHCC",
-             "windy_url": "https://www.windy.com/34.523/113.839?radar,34.516,113.842,14,p:cities"},
+    # Jinan (ZSJN) и Zhengzhou (ZHCC) -- сняты с Polymarket (делистинг, 12.2026), больше нигде не используются.
 }

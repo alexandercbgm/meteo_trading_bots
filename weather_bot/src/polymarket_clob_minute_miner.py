@@ -1,0 +1,305 @@
+"""
+polymarket_clob_minute_miner.py
+
+Класс PolymarketClobMinuteMiner — тот же CLOB-майнинг, что PolymarketClobMiner (реальные bid/ask по КАЖДОМУ
+бакету Yes и No события Polymarket через POST /books, бакеты события — через Gamma API), но:
+
+* круглосуточно и раз в минуту: слот — минута по ЛОКАЛЬНОМУ времени города ("HH:MM"), без дневного окна;
+* в отдельную папку (fav_bot.yaml: minute_miner.output_dir), по файлу на сутки (локальная дата города) —
+  ночные отчёты по старым 15-минутным данным эти файлы не читают;
+* каждый ответ API проверяется: ошибки HTTP (429 — лимит запросов, 403/451 — блокировка), сетевые сбои,
+  пропавшие из ответа ордербуки и события без бакетов пишутся в лог, а в Telegram уходит оповещение
+  (не чаще alert_cooldown_sec на каждый вид проблемы) и сообщение, когда проблема прошла;
+* run_cycle() возвращает снятые снапшоты — по ним сигналы стратегии fav_threshold проверяются на тех же
+  ценах, без лишнего запроса (см. fav_bot.py).
+
+Формат записи тот же, что у 15-минутного майнера:
+{"date", "icao", "city", "snapshot_slot", "snapshot_timestamp", "bucket", "bid_yes", "ask_yes", "bid_no", "ask_no"}.
+"""
+
+import json
+import os
+import time
+from datetime import datetime, timedelta
+
+import pytz
+import requests
+
+from .base_miner import build_logger
+from .polymarket_clob_miner import CLOB_BASE, PolymarketClobMiner, _CONNECTION_ERROR_TYPES
+
+# Виды проблем API — у каждого свой интервал оповещений в Telegram (см. _alert).
+PROBLEM_TEXT = {
+    "rate_limit": "лимит запросов Polymarket (HTTP 429)",
+    "blocked": "доступ к Polymarket заблокирован",
+    "network": "нет соединения с Polymarket",
+    "http": "ошибка API Polymarket",
+    "missing_books": "в ответе CLOB не хватает ордербуков",
+    "bad_response": "некорректный ответ API Polymarket",
+    "no_event": "не найдены события Polymarket",
+}
+
+
+class PolymarketClobMinuteMiner(PolymarketClobMiner):
+    def __init__(self, config, cities, telegram, mcfg, logger=None):
+        # mcfg — секция minute_miner из config/fav_bot.yaml (см. fav_bot.py)
+        self.output_dir_minute = mcfg.output_dir
+        self.alert_cooldown_sec = int(getattr(mcfg, "alert_cooldown_sec", 1800))
+        self.min_books_ratio = float(getattr(mcfg, "min_books_ratio", 0.9))
+        self.gamma_retry_sec = int(getattr(mcfg, "gamma_retry_sec", 600))
+        logger = logger or build_logger(
+            "ClobMinuteMiner", os.path.join(config.paths.log_dir, "clob_minute_miner"), "clob_minute_miner.log"
+        )
+        super().__init__(config, cities, telegram, logger=logger)
+        self.output_dir = self.output_dir_minute  # родитель уже загрузил written_keys через переопределённый _load_existing_keys
+
+        self._gamma_failed_at = {}     # {(icao, date): time.time()} — событие не нашлось, повтор не раньше gamma_retry_sec
+        self._alert_last_ts = {}       # {problem: time.time()} последнего оповещения
+        self._active_problems = set()  # проблемы, о которых уже предупредили и которые ещё не прошли
+        self.stats = {}                # {date_utc: {"cycles", "requests", "books_missing", problem: count}} — для сводки
+
+    # ------------------------------------------------------------------ #
+    # Файлы
+    # ------------------------------------------------------------------ #
+
+    def _output_path(self, date_str):
+        os.makedirs(self.output_dir, exist_ok=True)
+        return os.path.join(self.output_dir, f"polymarket_clob_1min_{date_str.replace('-', '_')}.jsonl")
+
+    def _load_existing_keys(self):
+        """Уже снятые (date, icao, slot) — только за последние двое суток (старые файлы большие, а
+        повторно снять прошедшую минуту всё равно нельзя)."""
+        keys = set()
+        out_dir = getattr(self, "output_dir_minute", None)
+        if not out_dir or not os.path.isdir(out_dir):
+            return keys
+        today = datetime.now(pytz.utc).date()
+        for d in (today - timedelta(days=1), today, today + timedelta(days=1)):
+            path = os.path.join(out_dir, f"polymarket_clob_1min_{d.strftime('%Y_%m_%d')}.jsonl")
+            if not os.path.exists(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line:
+                            rec = json.loads(line)
+                            keys.add((rec["date"], rec["icao"], rec["snapshot_slot"]))
+            except Exception as e:
+                self.logger.warning(f"⚠️ Не удалось прочитать {path}: {e}")
+        self.logger.info(f"📂 Загружено {len(keys)} уже снятых минут")
+        return keys
+
+    # ------------------------------------------------------------------ #
+    # Оповещения о проблемах API
+    # ------------------------------------------------------------------ #
+
+    def _count(self, key, n=1):
+        day = datetime.now(pytz.utc).strftime("%Y-%m-%d")
+        s = self.stats.setdefault(day, {})
+        s[key] = s.get(key, 0) + n
+
+    def _alert(self, problem, detail):
+        """Лог — всегда; Telegram — не чаще alert_cooldown_sec на один вид проблемы."""
+        self._count(problem)
+        self.logger.error(f"❌ [CLOB-1min] {PROBLEM_TEXT[problem]}: {detail}")
+        self._active_problems.add(problem)
+        now = time.time()
+        last = self._alert_last_ts.get(problem)
+        if last is not None and now - last < self.alert_cooldown_sec:
+            return
+        self._alert_last_ts[problem] = now
+        if self.telegram is not None:
+            self.telegram.send_message(f"🔴 <b>Майнинг цен Polymarket</b>: {PROBLEM_TEXT[problem]}\n{detail}")
+
+    def _resolve(self, problem):
+        """Проблема больше не повторяется — одно сообщение, что всё снова в порядке."""
+        if problem in self._active_problems:
+            self._active_problems.discard(problem)
+            self._alert_last_ts.pop(problem, None)
+            self.logger.info(f"✅ [CLOB-1min] Снова в порядке: {PROBLEM_TEXT[problem]}")
+            if self.telegram is not None:
+                self.telegram.send_message(f"✅ <b>Майнинг цен Polymarket</b>: снова в порядке ({PROBLEM_TEXT[problem]})")
+
+    def _classify_http(self, exc):
+        resp = getattr(exc, "response", None)
+        code = getattr(resp, "status_code", None)
+        if code == 429:
+            return "rate_limit", code
+        if code in (401, 403, 451):
+            return "blocked", code
+        return "http", code
+
+    def _report_connection_down(self, resource):
+        # родительский VPN-алерт заменён общими оповещениями _alert (сетевые сбои ловятся в местах запросов)
+        pass
+
+    # ------------------------------------------------------------------ #
+    # Запросы с проверкой ответов
+    # ------------------------------------------------------------------ #
+
+    def _event_markets(self, icao, now_local):
+        """Бакеты события города на его локальную дату. Пустой результат (событие ещё не создано или ошибка)
+        не кэшируется на весь день, а повторяется не раньше чем через gamma_retry_sec."""
+        date_str = now_local.strftime("%Y-%m-%d")
+        key = (icao, date_str)
+        if self._gamma_cache.get(key):
+            return self._gamma_cache[key]
+        failed_at = self._gamma_failed_at.get(key)
+        if failed_at is not None and time.time() - failed_at < self.gamma_retry_sec:
+            return []
+        markets = self._fetch_event_markets(icao, now_local)
+        if markets:
+            self._gamma_cache[key] = markets
+            self._gamma_failed_at.pop(key, None)
+        else:
+            self._gamma_failed_at[key] = time.time()
+        return markets
+
+    def _fetch_order_books(self, token_ids):
+        """{token_id: book} по батчам; ошибки классифицируются и уходят в _alert."""
+        result = {}
+        ok_problems = {"rate_limit", "blocked", "network", "http", "bad_response"}
+        failed = set()
+        for i in range(0, len(token_ids), self.batch_chunk_size):
+            chunk = token_ids[i:i + self.batch_chunk_size]
+            self._count("requests")
+            try:
+                resp = requests.post(f"{CLOB_BASE}/books", json=[{"token_id": t} for t in chunk], timeout=20)
+                resp.raise_for_status()
+                data = resp.json()
+                if not isinstance(data, list):
+                    raise ValueError(f"ожидался список ордербуков, получено: {str(data)[:200]}")
+                for book in data:
+                    if isinstance(book, dict) and book.get("asset_id"):
+                        result[book["asset_id"]] = book
+            except requests.exceptions.HTTPError as e:
+                problem, code = self._classify_http(e)
+                failed.add(problem)
+                body = (getattr(e.response, "text", "") or "")[:200]
+                self._alert(problem, f"/books HTTP {code}: {body}")
+            except _CONNECTION_ERROR_TYPES as e:
+                failed.add("network")
+                self._alert("network", f"/books: {e}")
+            except ValueError as e:
+                failed.add("bad_response")
+                self._alert("bad_response", f"/books: {e}")
+        for problem in ok_problems - failed:
+            self._resolve(problem)
+        return result
+
+    # ------------------------------------------------------------------ #
+    # Один проход
+    # ------------------------------------------------------------------ #
+
+    def _current_minute_label(self, now_local):
+        return now_local.strftime("%H:%M")
+
+    def run_cycle(self):
+        """
+        Снимает текущую минуту по всем городам, у которых она ещё не снята. Возвращает
+        {icao: {"now_local", "date", "slot", "buckets": [{"label", "yes_token", "no_token",
+        "bid_yes", "ask_yes", "bid_no", "ask_no"}, ...]}} — только по городам, снятым на этом проходе.
+        """
+        self._count("cycles")
+        due = []
+        for icao, info in self.cities.items():
+            try:
+                now_local = datetime.now(pytz.timezone(info["tz"]))
+                slot = self._current_minute_label(now_local)
+                date_str = now_local.strftime("%Y-%m-%d")
+                if (date_str, icao, slot) not in self.written_keys:
+                    due.append((icao, now_local, slot, date_str))
+            except Exception as e:
+                self.logger.error(f"⚠️ Ошибка определения минуты {icao}: {e}")
+        if not due:
+            return {}
+
+        city_markets, no_event = {}, []
+        for icao, now_local, _, _ in due:
+            markets = self._event_markets(icao, now_local)
+            city_markets[icao] = markets
+            if not markets:
+                no_event.append(icao)
+        if no_event and len(no_event) == len(due):
+            self._alert("no_event", f"ни у одного из {len(due)} городов (например, {', '.join(no_event[:5])})")
+        else:
+            self._resolve("no_event")
+            if no_event:
+                self.logger.info(f"ℹ️ [CLOB-1min] Нет события у {len(no_event)} городов: {', '.join(no_event)}")
+
+        token_ids = list(dict.fromkeys(
+            t for icao, _, _, _ in due for m in city_markets[icao] for t in (m["yes_token"], m["no_token"])
+        ))
+        if not token_ids:
+            return {}
+
+        books = self._fetch_order_books(token_ids)
+        missing = [t for t in token_ids if t not in books]
+        if missing:
+            self._count("books_missing", len(missing))
+        if books and len(books) < self.min_books_ratio * len(token_ids):
+            self._alert("missing_books", f"получено {len(books)} из {len(token_ids)} запрошенных токенов")
+        elif books:
+            self._resolve("missing_books")
+
+        result = {}
+        if not books:
+            return result  # запрос не удался целиком — минуту не пишем, проблема уже в логе/Telegram
+        for icao, now_local, slot, date_str in due:
+            markets = city_markets[icao]
+            if not markets:
+                continue
+            buckets = []
+            for m in markets:
+                bid_yes, ask_yes = self._best_bid_ask(books.get(m["yes_token"]))
+                bid_no, ask_no = self._best_bid_ask(books.get(m["no_token"]))
+                buckets.append({"label": m["label"], "yes_token": m["yes_token"], "no_token": m["no_token"],
+                                "bid_yes": bid_yes, "ask_yes": ask_yes, "bid_no": bid_no, "ask_no": ask_no})
+            self._write_minute(icao, date_str, slot, now_local.isoformat(), buckets)
+            result[icao] = {"now_local": now_local, "date": date_str, "slot": slot, "buckets": buckets}
+
+        # кэш Gamma за прошедшие даты города больше не нужен
+        current = {icao: d for icao, _, _, d in due}
+        for key in [k for k in self._gamma_cache if k[0] in current and k[1] != current[k[0]]]:
+            del self._gamma_cache[key]
+        return result
+
+    def _write_minute(self, icao, date_str, slot, snapshot_ts, buckets):
+        path = self._output_path(date_str)
+        with open(path, "a", encoding="utf-8") as f:
+            for b in buckets:
+                record = {
+                    "date": date_str, "icao": icao, "city": self.cities[icao]["name"],
+                    "snapshot_slot": slot, "snapshot_timestamp": snapshot_ts, "bucket": b["label"],
+                    "bid_yes": b["bid_yes"], "ask_yes": b["ask_yes"], "bid_no": b["bid_no"], "ask_no": b["ask_no"],
+                }
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self.written_keys.add((date_str, icao, slot))
+
+    def prune_written_keys(self, keep_dates):
+        """Не копить в памяти ключи прошедших дней (1440 минут × 47 городов в сутки)."""
+        self.written_keys = {k for k in self.written_keys if k[0] in keep_dates}
+
+    # ------------------------------------------------------------------ #
+    # Сводка майнинга за дату
+    # ------------------------------------------------------------------ #
+
+    def day_coverage(self, date_str):
+        """{icao: число снятых минут} по файлу даты (локальная дата городов)."""
+        counts = {}
+        path = self._output_path(date_str)
+        if not os.path.exists(path):
+            return counts
+        seen = set()
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except (ValueError, json.JSONDecodeError):
+                    continue
+                key = (rec.get("icao"), rec.get("snapshot_slot"))
+                if key not in seen:
+                    seen.add(key)
+                    counts[key[0]] = counts.get(key[0], 0) + 1
+        return counts

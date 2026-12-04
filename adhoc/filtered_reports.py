@@ -20,7 +20,7 @@ CITIES_FORECAST = ["Atlanta", "Jeddah", "Lucknow", "Mexico City", "NYC", "Panama
 CITIES_MAX = ["Ankara", "Austin", "Helsinki", "Los Angeles", "Munich", "Toronto"]   # Jeddah -- только в прогнозе
 CITIES_MATCH = ["Atlanta", "Lucknow", "Panama City", "Warsaw"]   # без городов, которые уже есть в CITIES_MAX
 # все города "совпадения" с плоской ставкой в плюсе за 6 месяцев (до ручного отбора) -- для режима match_full
-CITIES_MATCH_FULL = ["Ankara", "Atlanta", "Austin", "Busan", "Cape Town", "Chongqing", "Dallas", "Jeddah", "Jinan", "Los Angeles", "Lucknow",
+CITIES_MATCH_FULL = ["Ankara", "Atlanta", "Austin", "Busan", "Cape Town", "Chongqing", "Dallas", "Jeddah", "Los Angeles", "Lucknow",
                      "Mexico City", "Miami", "Munich", "NYC", "Panama City", "Qingdao", "Seattle", "Seoul", "Shanghai", "Toronto", "Warsaw"]
 OUT_FORECAST = "accuracy_report_forecast_flat6m.html"
 OUT_MAX      = "accuracy_report_max_flat6m.html"

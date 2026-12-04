@@ -121,7 +121,7 @@ GAMMA_BASE = "https://gamma-api.polymarket.com"
 TEMP_LABEL_RE = re.compile(r"\d+-\d+°[CF]|\d+°[CF](?:\s+or\s+(?:below|above|higher|lower))?")
 
 STRATEGY_SETS = ("weather_forecast", "max_bet")
-STRATEGY_LABELS = {"weather_forecast": "Forecast", "max_bet": "Max bet"}
+STRATEGY_LABELS = {"weather_forecast": "Forecast", "max_bet": "Max bet", "fav_threshold": "Favorite"}
 
 
 def _city_tag(name):
@@ -646,8 +646,12 @@ class PositionStore:
 class TradingEngine:
     def __init__(
         self, config, cities, telegram, logger, watched=None, watched_max_bet=None, order_client=None,
-        actuals_fetcher=None,
+        actuals_fetcher=None, extra_sets=None, active_sets=None,
     ):
+        """extra_sets -- {strategy_set: (scfg, watched)} -- наборы стратегий, настроенные НЕ в
+        config.price_monitor (например, fav_threshold из config/fav_bot.yaml, см. fav_bot.py).
+        active_sets -- какие наборы сейчас реально торгуются: только их города показываются в
+        дневной сводке (None -- все наборы)."""
         self.config = config
         self.cities = cities
         self.telegram = telegram
@@ -705,9 +709,14 @@ class TradingEngine:
             ),
         }
 
+        extra_sets = extra_sets or {}
+        sets = {s: getattr(pm, s) for s in STRATEGY_SETS}
+        for strategy_set, (scfg, extra_watched) in extra_sets.items():
+            sets[strategy_set] = scfg
+            watched_by_set[strategy_set] = extra_watched
+
         self.strategy_cfg = {}
-        for strategy_set in STRATEGY_SETS:
-            scfg = getattr(pm, strategy_set)
+        for strategy_set, scfg in sets.items():
             test_cities_limit = getattr(scfg, "test_cities_limit", 2)
             eligible_icaos = set(list(watched_by_set[strategy_set].keys())[:test_cities_limit])
             self.strategy_cfg[strategy_set] = {
@@ -742,7 +751,9 @@ class TradingEngine:
         # Используется ТОЛЬКО в send_daily_summary ниже, чтобы не показывать в
         # сводке города, по которым были сделки в прошлом, но которые с тех
         # пор убрали (закомментировали) из watched_icaos_*.yaml.
-        self.all_watched_icaos = set(watched_by_set["weather_forecast"].keys()) | set(watched_by_set["max_bet"].keys())
+        self.all_watched_icaos = set()
+        for strategy_set in (active_sets or sets.keys()):
+            self.all_watched_icaos |= set(watched_by_set[strategy_set].keys())
 
         trading_dir = getattr(config.paths, "trading_dir", os.path.join(config.paths.data_dir, "trading"))
         self.polymarket_gamma_dir = config.paths.polymarket_gamma_dir

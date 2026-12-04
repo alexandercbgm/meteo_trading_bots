@@ -10,6 +10,51 @@ A modular rebuild of three earlier scripts (`weather_miner.py`, `actuals_miner.p
 live bet monitoring across TWO independent city sets and FOUR HTML reports, all
 combined into one project with classes and an orchestrator.
 
+## Favorite bot (current mode, since December 2026)
+
+`run_project.py` starts the **Favorite bot** (`src/fav_bot.py`) instead of the old
+orchestrator when `config/fav_bot.yaml` exists with `enabled: true`. The old
+orchestrator (Wunderground forecast mining, the `weather_forecast` / `max_bet`
+strategies and the old reports, described in the rest of this README) stays in the
+project for rollback: set `enabled: false` to bring it back.
+
+Every minute:
+
+1. **Price mining** (`src/polymarket_clob_minute_miner.py`): best bid/ask of Yes and
+   No for every bucket of every city's event, 24/7, one snapshot per minute (local
+   time `HH:MM`), written to `data_mining/polymarket_clob_1min/` (one file per day,
+   same record format as the 15-minute miner). Every API response is checked: HTTP 429
+   (rate limit), 401/403/451 (blocked), other HTTP errors, network errors, a malformed
+   response, missing order books (fewer than `min_books_ratio` returned) and events
+   that cannot be found are logged and sent to Telegram (at most once per
+   `alert_cooldown_sec` per problem), with a message when the problem is gone.
+   Wunderground mining is off.
+2. **Signals** (`FavSignalMonitor`): for the cities in `config/watched_icaos_fav.yaml`
+   (Shanghai, Austin, Buenos Aires, Jeddah, Panama City), from local midnight the bot
+   waits for the first bucket whose Yes ask reaches `low_price_cents` (75¢). If that
+   ask is at most `high_price_cents` (85¢), it buys `lot_size` (2) shares with a limit
+   order at `high_price_cents` through the same `TradingEngine` as before (strategy set
+   `fav_threshold`, "Favorite" in messages); if it is already more expensive, the day
+   is skipped. A bucket that is already ≥ 75¢ at the start of the day (or when the bot
+   starts mid-day) is bought the same way, with a note in the signal message. One
+   signal per city per day; the state is kept in `data_mining/trading/fav_signals.json`.
+
+Once a day, right after midnight in Seattle (`config.scheduler`, as before): Polymarket
+actuals for the finished day, resolution of open positions, the trading summary
+(`#Bet_Summary`, counted from `strategy.summary_from_date`), the signal summary
+(`#Signal_Summary`), the mining summary (`#Mining_Summary`: minutes captured per city,
+API problems) and two reports on the minute data from `reports.since`, built one after
+another in separate processes (`src/fav_minute_report.py`, based on the `fav75_report.py`
+study, entry at the real minute price without interpolation):
+
+- `data_mining/reports/fav_minute_report_all.html` — all cities, all charts;
+- `data_mining/reports/fav_minute_report_bot.html` — the bot's cities, backtest only
+  (buy by ask from 00:00 within 75–85¢).
+
+All parameters (thresholds, lot, cities file, miner and report settings) are in
+`config/fav_bot.yaml`; it has no secrets, so it can be copied to the server as is.
+Jinan and Zhengzhou were delisted on Polymarket and are removed from `src/cities.py`.
+
 ## Architecture
 
 ```mermaid

@@ -1,0 +1,28 @@
+# config/fav_bot.yaml — бот «Фаворит» (src/fav_bot.py). Секретов здесь нет: токены и ключи — в config.yaml.
+# Бот включается этим файлом: если он есть и enabled: true, run_project.py запускает FavBot вместо старого
+# Orchestrator (прогноз Wunderground и стратегии weather_forecast/max_bet больше не работают).
+enabled: true
+
+strategy:
+  cities_file: "watched_icaos_fav.yaml"  # города стратегии (путь относительно этой папки)
+  auto_trading: true            # false -- только сигналы в Telegram, без сделок
+  low_price_cents: 75           # покупаем Yes, когда ask корзины впервые за сутки (по местному времени) >= этого
+  high_price_cents: 85          # ... и не дороже этого; лимитная заявка выставляется по этой цене
+  lot_size: 2                   # акций на сделку (поднимается до min_order_usd / цена, если меньше)
+  start_grace_min: 5            # первая проверка в первые N минут суток -- "уже на начало суток" (пометка в сигнале)
+  test_cities_limit: null       # торгуются все города файла
+  strategy_max_loss_pct: 30     # % от price_monitor.account_balance -- при превышении стратегия останавливается
+  risk_call_alert_enabled: false
+  summary_from_date: "2026-12-05"   # дневная сводка торговли считает итог с этой даты
+
+minute_miner:
+  output_dir: "data_mining/polymarket_clob_1min"   # отдельно от 15-минутных polymarket_clob
+  alert_cooldown_sec: 1800      # одна и та же проблема API -- не чаще раза в 30 минут в Telegram
+  min_books_ratio: 0.9          # получено меньше этой доли ордербуков -- оповещение
+  gamma_retry_sec: 600          # событие города не нашлось -- повторить запрос Gamma не раньше чем через 10 минут
+
+reports:
+  enabled: true
+  since: "2026-12-05"           # минутные данные с этой даты
+  all_cities_file: "fav_minute_report_all.html"   # в config.paths.report_dir
+  bot_file: "fav_minute_report_bot.html"

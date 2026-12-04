@@ -1,0 +1,16 @@
+# config/watched_icaos_fav.yaml — города бота «Фаворит» (src/fav_bot.py). Пороги цены и лот -- общие, в fav_bot.yaml.
+
+defaults:
+  comment: ""
+
+watched_icaos:
+  ZSPD:
+    city: "Shanghai"
+  KAUS:
+    city: "Austin"
+  SAEZ:
+    city: "Buenos Aires"
+  OEJN:
+    city: "Jeddah"
+  MPMG:
+    city: "Panama City"

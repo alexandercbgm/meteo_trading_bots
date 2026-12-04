@@ -1,0 +1,905 @@
+#!/usr/bin/env python3
+"""
+Отчёт бота «Фаворит» (src/fav_bot.py) на минутных ценах: момент, когда ставка (корзина) ПЕРВОЙ за день достигает N¢
+(по умолчанию 75) — она и есть фаворит, цена следующей Yes в этот момент, статистика промахов фаворита и бэктесты
+покупки по ask (графики 5–6).
+
+Строится каждую ночь ботом (FavBot._start_reports) в двух вариантах: по всем городам и отчёт бота (--cities,
+--only-backtest: только бэктест, как торгует бот, с начала суток).
+Можно запустить и вручную:  python -m src.fav_minute_report --since 2026-12-05 --out report.html  (из папки weather_bot).
+
+Источник цен: data_mining/polymarket_clob_1min/*.jsonl (реальный ask_yes/ask_no, снимок каждую минуту). Вход в
+бэктесте — по реальной минутной цене (без интерполяции, чтобы не подглядывать в будущее; включить: --interp).
+Источник исходов: data_mining/polymarket_gamma/polymarket_gamma_<YYYY>_<MM>.jsonl (месячные файлы).
+Основа — эдхок-скрипт fav75_report.py (исследование по 15-минутным ценам).
+"""
+import argparse
+import glob
+import json
+import math
+import os
+import re
+import sys
+
+import numpy as np
+import pandas as pd
+
+DATA_DEFAULT = "data_mining"
+try:
+    from .cities import CITIES as _CITIES   # города, снятые с Polymarket (Jinan, Zhengzhou), в отчёт не попадают
+except ImportError:
+    _CITIES = None
+
+
+# ───────────────────────── вспомогательное ─────────────────────────
+def read_jsonl(paths):
+    rows = []
+    for p in sorted(paths):
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+    return pd.DataFrame(rows)
+
+
+def sig(label):
+    """Нормализованная подпись корзины: (вид, числа). Не зависит от пробелов/регистра/значка °."""
+    s = str(label).lower().replace("°", " ").replace("º", " ")
+    nums = tuple(float(x) for x in re.findall(r"(?<!\d)-?\d+(?:\.\d+)?", s))
+    if re.search(r"below|lower|less|under|[≤<]", s):
+        kind = "lo"
+    elif re.search(r"higher|above|more|over|[≥>]|\d\s*\+", s):
+        kind = "hi"
+    else:
+        kind = "ex"
+    return (kind, nums)
+
+
+def order_key(sg):
+    """Числовой ключ для упорядочивания корзин одного события снизу вверх."""
+    kind, nums = sg
+    if not nums:
+        return 0.0
+    m = sum(nums) / len(nums)
+    return m - 0.25 if kind == "lo" else m + 0.25 if kind == "hi" else m
+
+
+def calc_res(ws, fav_sig, buckets):
+    """Итог события: hit / a1 (выиграла корзина на 1 выше) / oth / None (итог неизвестен) + пометка проблемы."""
+    if ws is None:
+        return None, "unresolved"
+    if ws == fav_sig:
+        return "hit", None
+    if ws not in buckets:
+        return "oth", "win_not_in_event"
+    idx = buckets.index(fav_sig) if fav_sig in buckets else -1
+    return ("a1" if idx >= 0 and idx + 1 < len(buckets) and buckets[idx + 1] == ws else "oth"), None
+
+
+def group_records(piv, real, win, day, ic):
+    """Для бэктестов с произвольным «От» (целые центы): записи города-дня — минуты, где целая часть максимального ask
+    выросла. Событие для порога L = первая запись с ask >= L (первая минута, когда какая-то корзина достигла L).
+    Возвращает (метки фаворитов, итоги по ним, записи); запись: [минута, индекс метки, ask, 1 если цена интерполирована,
+    1 если это первая минута сетки]."""
+    vals = piv.to_numpy(dtype=float)
+    if vals.size == 0:
+        return [], [], []
+    filled = np.where(np.isnan(vals), -np.inf, vals)
+    am = filled.argmax(axis=1)
+    mx = filled[np.arange(len(vals)), am]
+    realv = real.to_numpy(dtype=bool)
+    slots, cols = list(piv.index), list(piv.columns)
+    buckets = sorted({sig(b) for b in cols}, key=order_key)
+    ws = win.get((day, ic))
+    labs, rs, idx_of, recs = [], [], {}, []
+    best, last_fl = -np.inf, None
+    for i in range(len(slots)):
+        v = mx[i]
+        if v == -np.inf or v <= best:
+            continue
+        best = v
+        fl = math.floor(v)
+        if last_fl is not None and fl <= last_fl:
+            continue
+        last_fl = fl
+        ci = int(am[i])
+        fav = cols[ci]
+        li = idx_of.get(fav)
+        if li is None:
+            li = idx_of[fav] = len(labs)
+            labs.append(str(fav))
+            rs.append(calc_res(ws, sig(fav), buckets)[0])
+        recs.append([int(slots[i]), li, fnum(v), 0 if realv[i, ci] else 1, 1 if i == 0 else 0])
+    return labs, rs, recs
+
+
+def minute_pivots(g, interp):
+    """Города-день -> (ask_yes, ask_no, признак «реальный замер») на минутной сетке с линейной интерполяцией
+    внутри диапазона замеров каждой корзины (за его пределами — NaN, без экстраполяции)."""
+    raw = g.pivot(index="slot_min", columns="bucket", values="ask_yes").sort_index()
+    rawno = g.pivot(index="slot_min", columns="bucket", values="ask_no").sort_index()
+    if not interp or raw.empty:
+        return raw, rawno, raw.notna()
+    grid = range(int(raw.index.min()), int(raw.index.max()) + 1)
+    rr, rn = raw.reindex(grid), rawno.reindex(grid)
+    real = rr.notna()
+    iy = rr.interpolate(method="linear", limit_area="inside").round(1)
+    inn = rn.interpolate(method="linear", limit_area="inside").round(1)
+    return iy, inn, real
+
+
+def slot_to_min(s):
+    m = re.search(r"(\d{1,2}):(\d{2})", str(s))
+    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+
+def min_to_slot(x):
+    return f"{int(x) // 60:02d}:{int(x) % 60:02d}"
+
+
+def norm_date(series):
+    return pd.to_datetime(series, errors="coerce").dt.strftime("%Y-%m-%d")
+
+
+def fnum(x, nd=1):
+    return None if x is None or (isinstance(x, float) and math.isnan(x)) else round(float(x), nd)
+
+
+# ───────────────────────── загрузка ─────────────────────────
+def load_gamma_monthly(data):
+    files = [p for p in glob.glob(f"{data}/polymarket_gamma/*.jsonl")
+             if re.search(r"polymarket_gamma_\d{4}_\d{2}\.jsonl$", os.path.basename(p))]
+    out = {}
+    if not files:
+        return out, 0
+    w = read_jsonl(files)
+    if w.empty:
+        return out, len(files)
+    w["date"] = norm_date(w["date"])
+    for d, ic, b in zip(w["date"], w["icao"], w["bucket"]):
+        out[(d, ic)] = sig(b)
+    return out, len(files)
+
+
+_date_cache = {}
+
+
+def norm1(d):
+    d = str(d)
+    r = _date_cache.get(d)
+    if r is None:
+        if re.match(r"^\d{4}-\d{2}-\d{2}", d):
+            r = d[:10]
+        else:
+            t = pd.to_datetime(d, errors="coerce")
+            r = None if pd.isna(t) else t.strftime("%Y-%m-%d")
+        _date_cache[d] = r
+    return r
+
+
+def print_coverage(cov, data):
+    print("=== ПОКРЫТИЕ ДАННЫХ ===")
+    dates = sorted(cov["dates"])
+    if not dates:
+        print("CLOB: данных нет\n")
+        return
+    print(f"CLOB: файлов {cov['files']}, дат {len(dates)}: {dates[0]} … {dates[-1]}")
+    print(f"      городов {len(cov['icaos'])}, строк {cov['rows']}")
+    offs = sorted(cov["offs"])
+    print(f"      минуты слотов в часе: {offs[:14]}{' …' if len(offs) > 14 else ''}")
+    pg = sorted(cov["per_group"])
+    if pg:
+        print(f"      слотов после старта на город-день: медиана {pg[len(pg) // 2]}, мин {pg[0]}, макс {pg[-1]}")
+    pdc = {d: len(v) for d, v in cov["per_date"].items()}
+    if pdc:
+        vals = sorted(pdc.values())
+        dmin = min(pdc, key=pdc.get)
+        print(f"      городов в день: медиана {vals[len(vals) // 2]}, мин {vals[0]} ({dmin}), макс {vals[-1]}")
+    gd = []
+    for p in glob.glob(f"{data}/polymarket_gamma/polymarket_gamma_*.jsonl"):
+        m = re.search(r"polymarket_gamma_(\d{4})_(\d{2})_(\d{2})\.jsonl$", os.path.basename(p))
+        if m:
+            gd.append("-".join(m.groups()))
+    if gd:
+        gd.sort()
+        print(f"Gamma (старые live-цены, по дням): {gd[0]} … {gd[-1]}, файлов {len(gd)}")
+    print()
+
+
+def process_clob(data, win, a):
+    """Потоково: один файл (день) за раз, чтобы не упереться в память."""
+    files = sorted(glob.glob(os.path.join(a.clob_dir, "*.jsonl")))
+    if not files:
+        sys.exit(f"Нет файлов в {a.clob_dir}")
+    only = set(a.cities.split(",")) if a.cities else None
+    start1 = int(a.start_hour * 60)
+    start2 = int(a.start_hour2 * 60)
+    start_min = min(start1, start2)
+    cov = dict(files=len(files), rows=0, dates=set(), icaos=set(), offs=set(), per_date={}, per_group=[])
+    events, events2 = [], []
+    g1, g2 = [], []  # записи для бэктестов (графики 5–6)
+    diag = dict(groups=0, no_cross=0, at_start_skipped=0, unresolved=0, win_not_in_event=0)
+    diag2 = dict(groups=0, no_cross=0, at_start_skipped=0, unresolved=0, win_not_in_event=0)
+    for path in files:
+        rows = []
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    r = json.loads(line)
+                    day = norm1(r["date"])
+                    ic = r["icao"]
+                    slot = slot_to_min(r["snapshot_slot"])
+                    bucket = str(r["bucket"])
+                except (ValueError, KeyError):
+                    continue
+                if day is None or slot is None:
+                    continue
+                if a.since and day < a.since:
+                    continue
+                if (only and ic not in only) or (_CITIES is not None and ic not in _CITIES):
+                    continue
+                cov["rows"] += 1
+                cov["dates"].add(day)
+                cov["icaos"].add(ic)
+                cov["offs"].add(slot % 60)
+                cov["per_date"].setdefault(day, set()).add(ic)
+                if slot < start_min:
+                    continue
+                try:
+                    ask = float(r.get("ask_yes"))
+                except (TypeError, ValueError):
+                    continue
+                if ask != ask:
+                    continue
+                try:
+                    ask_no = float(r.get("ask_no"))
+                except (TypeError, ValueError):
+                    ask_no = float("nan")
+                rows.append((day, ic, r.get("city") or ic, slot, bucket, ask, ask_no))
+        if not rows:
+            continue
+        df = pd.DataFrame(rows, columns=["date", "icao", "city", "slot_min", "bucket", "ask_yes", "ask_no"])
+        del rows
+        if df["ask_yes"].max() <= 1.0:  # доллары -> центы
+            df["ask_yes"] *= 100.0
+            df["ask_no"] *= 100.0
+        df = df.drop_duplicates(["date", "icao", "slot_min", "bucket"], keep="last")
+        cov["per_group"].extend(df.groupby(["date", "icao"])["slot_min"].nunique().tolist())
+        # набор 1: с start_hour; набор 2: с start_hour2 — дни, где к этому часу корзина уже >= порога,
+        # входят на первой минуте (иначе выборка смещена: выпали бы как раз «устоявшие» с утра фавориты).
+        # Интерполяция считается по всему дню (с самого раннего замера), потом сетка обрезается по часу старта.
+        for (day, ic), g in df.groupby(["date", "icao"]):
+            city = g["city"].dropna().iloc[0] if g["city"].notna().any() else ic
+            piv, pivno, real = minute_pivots(g, not a.no_interp)
+            for start, evs, dg, inc, tr, grp in ((start1, events, diag, a.include_at_start, True, g1),
+                                                 (start2, events2, diag2, True, False, g2)):
+                cut = piv.index >= start
+                detect_group(piv[cut], pivno[cut], real[cut], day, ic, city, win, a, evs, dg, inc, tr, grp)
+        del df
+    for ev in (events, events2):
+        ev.sort(key=lambda e: (e["d"], e["city"]))
+    return events, events2, diag, diag2, cov, g1, g2
+
+
+# ───────────────────────── поиск событий ─────────────────────────
+def detect_group(piv, pivno, real, day, ic, city, win, a, events, diag, include_at_start, trace, grp):
+    if piv.empty:
+        return
+    diag["groups"] += 1
+    if grp is not None:
+        labs, rs, recs = group_records(piv, real, win, day, ic)
+        if recs:
+            grp.append(dict(d=day, c=str(city), l=labs, s=rs, r=recs))
+    vals = piv.to_numpy(dtype=float)
+    filled = np.where(np.isnan(vals), -np.inf, vals)
+    mx = filled.max(axis=1)
+    if trace and a.trace and a.trace == f"{ic}:{day}":
+        print(f"--- trace {a.trace} (только минуты с реальным замером)")
+        for k, s_ in enumerate(piv.index):
+            if real.iloc[k].any():
+                top = piv.iloc[k].dropna().sort_values(ascending=False).head(3)
+                print(min_to_slot(s_), " | ".join(f"{b}: {v:.1f}" for b, v in top.items()))
+    # фаворит дня = корзина, которая ПЕРВОЙ достигла порога (первая минута сетки, где какая-то корзина >= порога)
+    hits = np.nonzero(mx >= a.thr)[0]
+    if not len(hits):
+        diag["no_cross"] += 1
+        return
+    i = int(hits[0])
+    s = piv.index[i]
+    row = piv.iloc[i]
+    ci = int(filled[i].argmax())  # если на одной минуте несколько — берём самую дорогую
+    fav = piv.columns[ci]
+    at_start = i == 0
+    if at_start and not include_at_start:
+        diag["at_start_skipped"] += 1
+        return
+
+    rest = row.drop(labels=[fav]).dropna().sort_values(ascending=False)
+    nxt, nxtb, pos = None, "", ""
+    fav_sig = sig(fav)
+    if len(rest):
+        nxtb = str(rest.index[0])
+        nxt = float(rest.iloc[0])
+        pos = "выше" if order_key(sig(nxtb)) > order_key(fav_sig) else "ниже"
+
+    pt = pfav = None  # предыдущая минута сетки: время и цена фаворита
+    if i > 0:
+        ps = piv.index[i - 1]
+        pt = min_to_slot(ps)
+        pfav = fnum(piv.iloc[i - 1, ci])
+
+    try:
+        no_price = float(pivno.loc[s, fav])
+    except (KeyError, ValueError, TypeError):
+        no_price = None
+
+    buckets = sorted({sig(b) for b in piv.columns}, key=order_key)
+    res, issue = calc_res(win.get((day, ic)), fav_sig, buckets)
+    if issue:
+        diag[issue] += 1
+
+    events.append(dict(
+        d=day, icao=ic, city=str(city), fav=str(fav), favp=fnum(row[fav]), t=min_to_slot(s),
+        nxt=fnum(nxt), pt=pt, pfav=pfav, no=fnum(no_price), nxtb=nxtb, pos=pos, start=bool(at_start), res=res,
+        ip=not bool(real.iloc[i, ci])))
+
+
+# ───────────────────────── HTML ─────────────────────────
+HTML = r"""<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Фаворит ≥ __THR__¢</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2330;--mut:#667085;--line:#e3e6ec;--acc:#2a5db0}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1c2027;--ink:#e6e9ef;--mut:#98a1b3;--line:#2b313b;--acc:#7aa7ee}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1280px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:0 0 6px}
+.sub{color:var(--mut);margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:0 0 16px}
+.ctl{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:6px 0 8px}
+.ctl label{cursor:pointer;white-space:nowrap}
+button,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:3px 10px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+input[type=number]{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:3px 6px;width:70px}
+.rng{display:inline-flex;gap:6px;align-items:center}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+#cities{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:2px 10px;max-height:190px;overflow:auto;margin-top:8px}
+#cities label{white-space:nowrap;cursor:pointer}
+#cities small{color:var(--mut)}
+.note{color:var(--mut);font-size:12.5px;margin:4px 0 0}
+.plot{width:100%}
+</style>
+__PLOTLY__
+</head><body><main>
+<h1>__TITLE__</h1>
+<p class="sub" id="summary"></p>
+
+<div class="card">
+  <h2>Города</h2>
+  <div class="ctl"><button id="all">Все</button><button id="none">Никого</button><span id="cnt" class="note"></span></div>
+  <div id="cities"></div>
+</div>
+
+<div class="card" data-full>
+  <h2>1. Следующая Yes и No фаворита в момент, когда фаворит достиг __THR__¢</h2>
+  <div class="ctl">
+    <label><input type="radio" name="p1" value="30" checked> 30 дней</label>
+    <label><input type="radio" name="p1" value="180"> 6 месяцев</label>
+    <label><input type="radio" name="p1" value="date"> Дата</label>
+    <span id="dnav" hidden><button id="prev" title="Предыдущая дата">◀</button> <select id="dsel"></select> <button id="next" title="Следующая дата">▶</button></span>
+  </div>
+  <div id="c1" class="plot" style="height:520px"></div>
+  <p class="note" id="note1"></p>
+</div>
+
+<div class="card" data-full>
+  <h2>2. Промахи фаворита по городам</h2>
+  <div class="ctl">
+    <label><input type="radio" name="p2" value="30" checked> 30 дней</label>
+    <label><input type="radio" name="p2" value="180"> 6 месяцев</label>
+  </div>
+  <div id="c2" class="plot" style="height:480px"></div>
+  <p class="note" id="note2"></p>
+</div>
+
+<div class="card" data-full>
+  <h2>3. Длины серий промахов подряд</h2>
+  <div class="ctl">
+    <label><input type="radio" name="p3" value="30" checked> 30 дней</label>
+    <label><input type="radio" name="p3" value="180"> 6 месяцев</label>
+  </div>
+  <div id="c3" class="plot" style="height:440px"></div>
+  <p class="note" id="note3"></p>
+</div>
+
+<div class="card" data-full>
+  <h2>4. Максимальная серия промахов по городам и её структура</h2>
+  <div class="ctl">
+    <label><input type="radio" name="p4" value="30" checked> 30 дней</label>
+    <label><input type="radio" name="p4" value="180"> 6 месяцев</label>
+  </div>
+  <div id="c4" class="plot" style="height:480px"></div>
+  <p class="note" id="note4"></p>
+</div>
+
+<div class="card">
+  <h2>5. Доходность простого бэктеста по городам при входе с __START1__:00</h2>
+  <div class="ctl">
+    <label><input type="radio" name="p5" value="30" checked> 30 дней</label>
+    <label><input type="radio" name="p5" value="180"> 6 месяцев</label>
+    <span class="rng"><span class="note">Покупаем по ask:</span>
+      <label>От <input type="number" id="lo5" min="0" max="100" step="1" value="__THR__"></label>
+      <label>До <input type="number" id="hi5" min="0" max="100" step="1" value="__HI__"></label>
+      <span class="note">¢</span></span>
+    <label title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
+      <input type="checkbox" id="st5" checked> входить на старте (__START1__:00), если уже ≥ От</label>
+  </div>
+  <p class="note" id="hint5">Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой достигшая цены От (любое значение, в том числе ниже __THR__): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к __START1__:00 корзина уже стоит ≥ От, входим по первой доступной цене в __START1__:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — над графиком откроется кривая бэктеста по этому городу.</p>
+  <div id="bt" hidden style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 10px">
+    <div class="ctl" style="justify-content:space-between;margin:0"><b id="bttitle"></b><button id="btclose" title="Закрыть">✕</button></div>
+    <div id="c5b" class="plot" style="height:300px"></div>
+    <p class="note" id="btnote"></p>
+  </div>
+  <div id="c5" class="plot" style="height:480px"></div>
+  <p class="note" id="note5"></p>
+</div>
+
+<div class="card" data-full>
+  <h2>6. Доходность простого бэктеста по городам при входе с __START2__:00</h2>
+  <div class="ctl">
+    <label><input type="radio" name="p6" value="30" checked> 30 дней</label>
+    <label><input type="radio" name="p6" value="180"> 6 месяцев</label>
+    <span class="rng"><span class="note">Покупаем по ask:</span>
+      <label>От <input type="number" id="lo6" min="0" max="100" step="1" value="__THR__"></label>
+      <label>До <input type="number" id="hi6" min="0" max="100" step="1" value="__HI__"></label>
+      <span class="note">¢</span></span>
+    <label title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
+      <input type="checkbox" id="st6" checked> входить на старте (__START2__:00), если уже ≥ От</label>
+  </div>
+  <p class="note" id="hint6">Те же правила покупки (ask в диапазоне От…До), что в графике 5, но фаворит — корзина, первой достигшая цены От начиная с __START2__:00 (галочка «входить на старте» работает так же, как в графике 5: если к __START2__:00 она уже ≥ От, либо входим по первой доступной цене в __START2__:00, либо, если галочка снята, такой день не покупаем). Нажмите на столбец города — над графиком откроется кривая бэктеста.</p>
+  <div id="bt2" hidden style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 10px">
+    <div class="ctl" style="justify-content:space-between;margin:0"><b id="bttitle2"></b><button id="btclose2" title="Закрыть">✕</button></div>
+    <div id="c6b" class="plot" style="height:300px"></div>
+    <p class="note" id="btnote2"></p>
+  </div>
+  <div id="c6" class="plot" style="height:480px"></div>
+  <p class="note" id="note6"></p>
+</div>
+</main>
+
+<script>
+const DATA = __DATA__;
+const E = DATA.events;
+const E2 = DATA.events2 || [];
+const CITIES = [...new Set(E.map(e => e.city))].sort((a, b) => a.localeCompare(b));
+const sel = new Set(CITIES);
+const state = {p1: '30', p2: '30', p3: '30', p4: '30', p5: '30', p6: '30', B5: [], B6: [], st5: true, st6: true, rng5: {lo: DATA.thr, hi: DATA.hi}, rng6: {lo: DATA.thr, hi: DATA.hi}, date: null, btCity: null, btCity2: null};
+const cfg = {displaylogo: false, responsive: true};
+const dayNum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+const MAXD = DATA.events.length ? dayNum(DATA.maxDate) : 0;
+const inP = (e, p) => p === '30' ? dayNum(e.d) > MAXD - 30 : p === '180' ? dayNum(e.d) > MAXD - 183 : true;
+const cityColor = c => `hsl(${(CITIES.indexOf(c) * 137.5) % 360},55%,50%)`;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const std = a => { if (a.length < 2) return 0; const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1)); };
+const clamp = x => Math.max(0, Math.min(100, x));
+const r1 = x => Math.round(x * 10) / 10;
+const RES = {hit: 'фаворит угадал', a1: 'промах: выиграла корзина на 1 выше', oth: 'промах: другая корзина', null: 'итог ещё неизвестен'};
+
+function layout(extra) {
+  return Object.assign({
+    margin: {l: 60, r: 20, t: 20, b: 40},
+    paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+    font: {color: css('--ink'), size: 12},
+    xaxis: {type: 'category', tickangle: -45, automargin: true, gridcolor: css('--line')},
+    yaxis: {gridcolor: css('--line'), zerolinecolor: css('--line')},
+    legend: {orientation: 'h', y: 1.08}
+  }, extra);
+}
+
+/* ───── график 1 ───── */
+function chart1() {
+  const p = state.p1, note = document.getElementById('note1');
+  const YC = '#2a5db0', NC = '#d9480f';
+  const evs = E.filter(e => sel.has(e.city) && (e.nxt !== null || e.no !== null));
+  document.getElementById('dnav').hidden = p !== 'date';
+  const xaxis = names => ({tickvals: names.map((_, i) => i), ticktext: names, tickangle: -45, automargin: true,
+    range: [-0.6, Math.max(names.length - 0.4, 0.6)], gridcolor: css('--line')});
+  if (p === 'date') {
+    const dates = [...new Set(evs.map(e => e.d))].sort();
+    const dsel = document.getElementById('dsel');
+    if (!dates.includes(state.date)) state.date = dates.length ? dates[dates.length - 1] : null;
+    dsel.innerHTML = dates.map(d => `<option value="${d}"${d === state.date ? ' selected' : ''}>${d}</option>`).join('');
+    const day = evs.filter(e => e.d === state.date).sort((a, b) => a.city.localeCompare(b.city));
+    const names = day.map(e => e.city);
+    const col = e => e.res === 'hit' ? '#2e8b57' : e.res === null ? '#8a8f98' : '#c0392b';
+    const base = e => `${e.city} · ${e.d}<br>фаворит ${e.fav}: ${e.favp}¢ в ${e.t}${e.ip ? ' (интерполяция)' : ''}` +
+      (e.start ? '<br>уже ≥ порога на первом слоте' : '') + `<br>${RES[e.res]}`;
+    const ix = day.map((e, i) => i);
+    const yes = ix.filter(i => day[i].nxt !== null), no = ix.filter(i => day[i].no !== null);
+    Plotly.react('c1', [{
+      type: 'scatter', mode: 'markers', name: 'Следующая Yes (круг)', x: yes.map(i => i - 0.18), y: yes.map(i => day[i].nxt),
+      marker: {size: 12, symbol: 'circle', color: yes.map(i => col(day[i]))}, hoverinfo: 'text',
+      text: yes.map(i => base(day[i]) + `<br>следующая Yes (${day[i].nxtb}, ${day[i].pos}): ${day[i].nxt}¢`)
+    }, {
+      type: 'scatter', mode: 'markers', name: 'No фаворита (квадрат)', x: no.map(i => i + 0.18), y: no.map(i => day[i].no),
+      marker: {size: 11, symbol: 'square', color: no.map(i => col(day[i]))}, hoverinfo: 'text',
+      text: no.map(i => base(day[i]) + `<br>No фаворита: ${day[i].no}¢`)
+    }], layout({xaxis: xaxis(names), yaxis: {title: 'Цена, ¢', gridcolor: css('--line'), rangemode: 'tozero'}}), cfg);
+    note.textContent = `Дата ${state.date || '—'}: ${day.length} городов. Круг — следующая Yes (вторая по цене корзина), квадрат — No фаворита (ask_no его корзины) в момент входа фаворита в ${DATA.thr}¢. Цвет: зелёный — фаворит угадал, красный — промах, серый — итог ещё неизвестен.`;
+    return;
+  }
+  const sub = evs.filter(e => inP(e, p));
+  const ALL = 'Все выбранные';
+  const pick = (name, key) => (name === ALL ? sub : sub.filter(e => e.city === name)).map(e => e[key]).filter(v => v !== null);
+  const names = [ALL, ...CITIES.filter(c => sel.has(c) && sub.some(e => e.city === c))];
+  const series = (key, title, color, dark, off) => {
+    const st = [];
+    names.forEach((n, i) => { const v = pick(n, key); if (v.length) st.push({i, n, cnt: v.length, m: mean(v), md: median(v), s: std(v)}); });
+    return [{
+      type: 'box', name: title, legendgroup: key, x: st.map(s => s.i + off), width: 0.34,
+      q1: st.map(s => clamp(s.m - s.s)), q3: st.map(s => clamp(s.m + s.s)),
+      lowerfence: st.map(s => clamp(s.m - 2 * s.s)), upperfence: st.map(s => clamp(s.m + 2 * s.s)),
+      median: st.map(s => s.md), mean: st.map(s => s.m), boxmean: true,
+      marker: {color}, line: {width: 1.6, color}, fillcolor: color + '30', hoverinfo: 'skip'
+    }, {
+      type: 'scatter', mode: 'markers', legendgroup: key, showlegend: false, x: st.map(s => s.i + off), y: st.map(s => s.m),
+      marker: {symbol: 'diamond', size: 7, color: dark}, hoverinfo: 'text',
+      text: st.map(s => `${s.n} · ${title}<br>n = ${s.cnt}<br>среднее ${r1(s.m)}¢ · медиана ${r1(s.md)}¢<br>σ = ${r1(s.s)}¢`)
+    }];
+  };
+  Plotly.react('c1', [...series('nxt', 'Следующая Yes', YC, '#14366e', -0.19), ...series('no', 'No фаворита', NC, '#8a2f08', 0.19)],
+    layout({xaxis: xaxis(names), yaxis: {title: 'Цена, ¢', gridcolor: css('--line'), range: [0, 100]}}), cfg);
+  note.textContent = `События: ${sub.length}. Для каждого города пара ящиков: синий — следующая Yes (вторая по цене корзина), оранжевый — No фаворита (ask_no его корзины), оба в момент входа фаворита в ${DATA.thr}¢. Ящик — среднее ±1σ, усы — среднее ±2σ (обрезано до 0–100¢), линия в ящике — медиана, ромб и пунктир — среднее; σ — выборочная; n смотрите в подсказке.`;
+}
+
+/* ───── график 2 ───── */
+function chart2() {
+  const p = state.p2;
+  const evs = E.filter(e => sel.has(e.city) && e.res !== null && inP(e, p));
+  const by = {};
+  evs.forEach(e => { const o = by[e.city] ||= {n: 0, a1: 0, oth: 0}; o.n++; if (e.res === 'a1') o.a1++; else if (e.res === 'oth') o.oth++; });
+  const rows = Object.entries(by).map(([c, o]) => ({c, ...o, miss: o.a1 + o.oth, pct: (o.a1 + o.oth) / o.n}))
+    .sort((a, b) => a.miss - b.miss || a.pct - b.pct || a.c.localeCompare(b.c));
+  const x = rows.map(r => r.c);
+  const cd = rows.map(r => [r.miss, r.n, Math.round(r.pct * 100)]);
+  const ht = '%{x}<br>%{fullData.name}: %{y}<br>промахов %{customdata[0]} из %{customdata[1]} (%{customdata[2]}%)<extra></extra>';
+  Plotly.react('c2', [
+    {type: 'bar', name: 'на 1 корзину выше', x, y: rows.map(r => r.a1), customdata: cd, hovertemplate: ht, marker: {color: '#e8590c'}},
+    {type: 'bar', name: 'все остальные мимо', x, y: rows.map(r => r.oth), customdata: cd, hovertemplate: ht, marker: {color: '#7c8aa5'}},
+    {type: 'scatter', mode: 'text', x, y: rows.map(r => r.miss), text: rows.map(r => Math.round(r.pct * 100) + '%'),
+     textposition: 'top center', showlegend: false, hoverinfo: 'skip', textfont: {size: 11}}
+  ], layout({barmode: 'stack', yaxis: {title: 'Число промахов', gridcolor: css('--line')},
+    xaxis: {type: 'category', tickangle: -45, automargin: true, categoryorder: 'array', categoryarray: x}}), cfg);
+  const tot = rows.reduce((s, r) => s + r.n, 0), mis = rows.reduce((s, r) => s + r.miss, 0);
+  document.getElementById('note2').textContent = `Событий с известным итогом: ${tot}, промахов: ${mis}` + (tot ? ` (${Math.round(100 * mis / tot)}%)` : '') +
+    `. Города отсортированы по общему числу промахов по возрастанию (при равенстве — по доле промахов; процент подписан над столбцом). Промах = выиграла корзина, не совпадающая с фаворитом.`;
+}
+
+/* ───── график 3 ───── */
+function chart3() {
+  const p = state.p3;
+  const evs = E.filter(e => sel.has(e.city) && e.res !== null && inP(e, p));
+  const byCity = {};
+  evs.forEach(e => (byCity[e.city] ||= []).push(e));
+  const hist = {};  // city -> {len: count}
+  let maxLen = 0, total = 0;
+  Object.entries(byCity).forEach(([c, arr]) => {
+    arr.sort((a, b) => a.d.localeCompare(b.d));
+    let s = 0;
+    const push = () => { if (s > 0) { (hist[c] ||= {})[s] = (hist[c][s] || 0) + 1; maxLen = Math.max(maxLen, s); total++; s = 0; } };
+    arr.forEach(e => { if (e.res === 'hit') push(); else s++; });
+    push();
+  });
+  const lens = Array.from({length: maxLen}, (_, i) => i + 1);
+  // внутри каждого столбца города идут снизу вверх по убыванию вклада: k-й по величине город — k-й слой
+  const per = {};
+  lens.forEach(l => {
+    per[l] = Object.keys(hist).filter(c => hist[c][l]).map(c => ({c, n: hist[c][l]}))
+      .sort((x, y) => y.n - x.n || x.c.localeCompare(y.c));
+  });
+  const layers = Math.max(0, ...lens.map(l => per[l].length));
+  const traces = Array.from({length: layers}, (_, k) => ({
+    type: 'bar', showlegend: false, x: lens,
+    y: lens.map(l => per[l][k] ? per[l][k].n : null),
+    text: lens.map(l => per[l][k] ? per[l][k].c : ''),
+    customdata: lens.map(l => per[l][k] ? per[l][k].c : ''),
+    marker: {color: lens.map(l => per[l][k] ? cityColor(per[l][k].c) : 'rgba(0,0,0,0)'), line: {width: 0.5, color: css('--card')}},
+    textposition: 'inside', insidetextanchor: 'middle', textfont: {size: 10, color: '#fff'},
+    hovertemplate: '%{customdata}<br>серия из %{x}: %{y} раз<extra></extra>'
+  }));
+  Plotly.react('c3', traces, layout({barmode: 'stack', showlegend: false,
+    xaxis: {title: 'Длина серии промахов подряд', dtick: 1, gridcolor: css('--line'), type: 'linear'},
+    yaxis: {title: 'Число серий', gridcolor: css('--line')}}), cfg);
+  document.getElementById('note3').textContent = `Серий: ${total}. Серия — подряд идущие промахи фаворита в событиях города (дни без события серию не прерывают); попадание обрывает серию; незавершённая серия на конце периода тоже учитывается. Столбец разбит по городам: внизу город с наибольшим числом таких серий, выше — по убыванию (название города на сегменте и в подсказке).`;
+}
+
+/* ───── график 4 ───── */
+const streaksOf = arr => { const out = []; let s = 0; arr.forEach(e => { if (e.res === 'hit') { if (s > 0) out.push(s); s = 0; } else s++; }); if (s > 0) out.push(s); return out; };
+function chart4() {
+  const evs = E.filter(e => sel.has(e.city) && e.res !== null && inP(e, state.p4));
+  const by = {}; evs.forEach(e => (by[e.city] ||= []).push(e));
+  const rows = Object.entries(by).map(([c, arr]) => {
+    arr.sort((a, b) => a.d.localeCompare(b.d));
+    const st = streaksOf(arr), cnt = {}; st.forEach(l => cnt[l] = (cnt[l] || 0) + 1);
+    return {c, n: arr.length, max: st.length ? Math.max(...st) : 0, cnt, ns: st.length};
+  }).sort((a, b) => a.max - b.max || a.ns - b.ns || a.c.localeCompare(b.c));
+  const names = rows.map(r => r.c), gmax = Math.max(0, ...rows.map(r => r.max)), maxNs = Math.max(1, ...rows.map(r => r.ns));
+  const traces = [{
+    type: 'bar', name: 'Макс. серия', x: rows.map((_, i) => i - 0.2), y: rows.map(r => r.max), width: 0.34,
+    marker: {color: '#c0392b'}, text: rows.map(r => r.max), textposition: 'outside', cliponaxis: false,
+    customdata: rows.map(r => [r.c, r.n, r.ns]),
+    hovertemplate: '%{customdata[0]}<br>макс. серия: %{y}<br>событий: %{customdata[1]}, серий: %{customdata[2]}<extra></extra>'
+  }];
+  for (let k = gmax; k >= 1; k--) {   // снизу вверх: сначала самые длинные серии
+    const light = Math.max(30, 80 - 9 * (k - 1));
+    traces.push({
+      type: 'bar', yaxis: 'y2', name: 'серия ' + k, x: rows.map((_, i) => i + 0.2), width: 0.34,
+      y: rows.map(r => r.cnt[k] || null), text: rows.map(r => r.cnt[k] ? `${k}: ${r.cnt[k]}` : ''),
+      textposition: 'inside', insidetextanchor: 'middle', textfont: {size: 10, color: light > 55 ? '#111' : '#fff'},
+      marker: {color: `hsl(215,55%,${light}%)`, line: {width: 0.5, color: css('--card')}},
+      customdata: rows.map(r => r.c), hovertemplate: `%{customdata}<br>серий из ${k} подряд: %{y} шт<extra></extra>`, showlegend: false
+    });
+  }
+  Plotly.react('c4', traces, layout({barmode: 'stack', showlegend: false,
+    xaxis: {tickvals: names.map((_, i) => i), ticktext: names, tickangle: -45, automargin: true, range: [-0.6, Math.max(names.length - 0.4, 0.6)], gridcolor: css('--line')},
+    yaxis: {title: {text: 'Макс. длина серии (красный)'}, gridcolor: css('--line'), range: [0, gmax + 1.2], dtick: 1},
+    yaxis2: {title: {text: 'Число серий (синяя структура)'}, overlaying: 'y', side: 'right', range: [0, maxNs * 1.15], showgrid: false}}), cfg);
+  document.getElementById('note4').textContent = `Слева в паре — максимальная серия промахов подряд у города (красный, левая ось). Справа — структура всех серий города (синий, правая ось): подпись «k: n» значит, что серий из k промахов подряд было n штук; внизу самые длинные серии. Города отсортированы по макс. серии по возрастанию (при равенстве — по числу серий). Города без промахов тоже показаны (макс. серия 0).`;
+}
+
+/* ───── графики 5–6: бэктест по городам (с разных часов старта) ───── */
+const fee = () => DATA.fee || 0;
+const pnlE = e => (e.res === 'hit' ? (100 - e.favp) : -e.favp) / 100 - fee();   // покупка всегда по фактическому ask
+const inRng = (e, r) => e.favp !== null && e.favp >= r.lo && e.favp <= r.hi;     // дешевле От / дороже До — не покупаем
+const r2 = x => Math.round(x * 100) / 100;
+const money = x => (x >= 0 ? '+' : '−') + '$' + Math.abs(x).toFixed(2);
+const dayStr = n => new Date(n * 864e5).toISOString().slice(0, 10);
+const hhmm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const favLabel = e => `фаворит ${e.fav}: ask ${e.favp}¢ в ${e.t}${e.ip ? ' (интерполяция между замерами)' : ' (реальный замер)'}<br>покупка по ${e.favp}¢`;
+const bound = {};
+
+/* События бэктеста пересчитываются под «От»: фаворит — корзина, первой достигшая От
+   (первая запись города-дня с ценой ≥ От; записи идут по возрастанию цены). */
+function btBuild(G, lo, allowStart) {
+  const evs = [], skipped = [];
+  for (const g of G) {
+    const r = g.r.find(x => x[2] >= lo);
+    if (!r) continue;
+    if (r[4] && !allowStart) { skipped.push({d: g.d, city: g.c}); continue; }
+    evs.push({d: g.d, city: g.c, t: hhmm(r[0]), fav: g.l[r[1]], favp: r[2], res: g.s[r[1]], ip: !!r[3], start: !!r[4]});
+  }
+  return {evs, skipped};
+}
+
+function backtestBars(o) {
+  const base = o.src.filter(e => sel.has(e.city) && e.res !== null && inP(e, o.p));
+  const evs = base.filter(e => inRng(e, o.r));
+  const skipped = base.length - evs.length;
+  const by = {}; evs.forEach(e => (by[e.city] ||= []).push(e));
+  const rows = Object.entries(by).map(([c, arr]) => {
+    const pnl = arr.reduce((s, e) => s + pnlE(e), 0), stake = arr.reduce((s, e) => s + e.favp / 100, 0), wins = arr.filter(e => e.res === 'hit').length;
+    return {c, n: arr.length, wins, pnl, avg: pnl / arr.length, roi: pnl / stake * 100};
+  }).sort((a, b) => b.pnl - a.pnl || a.c.localeCompare(b.c));
+  const names = rows.map(r => r.c);
+  Plotly.react(o.plot, [{
+    type: 'bar', x: names, y: rows.map(r => r2(r.pnl)), marker: {color: rows.map(r => r.pnl >= 0 ? '#2e8b57' : '#c0392b')},
+    text: rows.map(r => money(r.pnl)), textposition: 'outside', cliponaxis: false, textfont: {size: 10},
+    customdata: rows.map(r => [r.n, r.wins, Math.round(100 * r.wins / r.n), r2(r.avg), r.roi.toFixed(1)]),
+    hovertemplate: '%{x}<br>итог: %{y} $<br>сделок %{customdata[0]}, выигрышей %{customdata[1]} (%{customdata[2]}%)<br>в среднем %{customdata[3]} $ за сделку, ROI %{customdata[4]}%<extra></extra>'
+  }], layout({showlegend: false, yaxis: {title: 'Итог, $ (1 контракт на сделку)', gridcolor: css('--line'), zerolinecolor: css('--mut')},
+    xaxis: {type: 'category', tickangle: -45, automargin: true, categoryorder: 'array', categoryarray: names, gridcolor: css('--line')}}), cfg);
+  const el = document.getElementById(o.plot);
+  if (!bound[o.plot] && el.on) {
+    el.on('plotly_click', ev => { const pt = ev.points && ev.points[0]; if (pt) o.onClick(pt.x); });
+    bound[o.plot] = true;
+  }
+  const n = rows.reduce((s, r) => s + r.n, 0), tot = rows.reduce((s, r) => s + r.pnl, 0), w = rows.reduce((s, r) => s + r.wins, 0);
+  document.getElementById(o.note).textContent = `Бэктест (вход с ${o.hour}:00): в момент входа смотрим ask Yes фаворита (цены между замерами линейно интерполированы по минутам: ${DATA.interp ? 'да' : 'нет'}) и покупаем 1 контракт по этому ask, только если он от ${o.r.lo}¢ до ${o.r.hi}¢ включительно; выигрыш +(100 − цена), проигрыш −цена, комиссия $${fee()} за сделку. Итого по выбранным: ${n} сделок, ${w} выигрышей (${n ? Math.round(100 * w / n) : 0}%), результат ${money(tot)}. Пропущено по цене (ask вне диапазона): ${skipped} из ${base.length}. Города по убыванию результата.` +
+    (o.allowStart
+      ? ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, входим по первой доступной цене в ${o.hour}:00 (таких входов среди учтённых: ${base.filter(e => e.start && inRng(e, o.r)).length}).`
+      : ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, не покупаем (галочка снята): ${(o.skipped || []).filter(e => sel.has(e.city) && inP(e, o.p)).length}.`);
+  o.after();
+}
+
+function drawCurve(ids, c, pnl, ok, label) {
+  const panel = document.getElementById(ids.panel);
+  if (!c || !sel.has(c)) { panel.hidden = true; return false; }
+  const arr = ids.src.filter(e => e.city === c && ok(e) && inP(e, ids.p)).sort((a, b) => a.d.localeCompare(b.d) || a.t.localeCompare(b.t));
+  if (!arr.length) { panel.hidden = true; return false; }
+  let cum = 0, peak = 0, dd = 0, wins = 0;
+  const xs = [dayStr(dayNum(arr[0].d) - 1)], ys = [0], cols = ['#8a8f98'], txt = ['старт'];
+  arr.forEach(e => {
+    const p = pnl(e), win = e.res === 'hit'; cum += p; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); if (win) wins++;
+    xs.push(e.d); ys.push(r2(cum)); cols.push(win ? '#2e8b57' : '#c0392b');
+    txt.push(`${e.d} · ${label(e)}<br>${win ? 'выигрыш' : 'проигрыш'} ${money(p)}` +
+      (win && p <= 0 ? `<br>(контракт выиграл: +${r2(100 - e.favp)}¢, но комиссия ${r2(fee() * 100)}¢ больше)` : '') + `<br>накоплено ${money(cum)}`);
+  });
+  document.getElementById(ids.title).textContent = `${ids.name}: ${c} — ${money(cum)} за ${arr.length} сделок`;
+  document.getElementById(ids.note).textContent = `Выигрышей ${wins} из ${arr.length} (${Math.round(100 * wins / arr.length)}%), макс. просадка от пика ${money(-dd)}. Кривая — накопленный результат по датам событий; зелёные точки — выигрыши, красные — проигрыши.`;
+  panel.hidden = false;
+  Plotly.react(ids.plot, [{type: 'scatter', mode: 'lines+markers', x: xs, y: ys, line: {shape: 'hv', width: 1.6, color: '#2a5db0'},
+    marker: {size: 7, color: cols}, hoverinfo: 'text', text: txt}],
+    layout({showlegend: false, margin: {l: 60, r: 20, t: 10, b: 40},
+      xaxis: {type: 'date', gridcolor: css('--line')}, yaxis: {title: 'Накоплено, $', gridcolor: css('--line'), zerolinecolor: css('--mut')}}), cfg);
+  return true;
+}
+function renderBt() {   // кривая графика 5
+  if (!drawCurve({panel: 'bt', title: 'bttitle', note: 'btnote', plot: 'c5b', name: `Бэктест с ${DATA.startHour}:00`, src: state.B5, p: state.p5},
+    state.btCity, pnlE, e => e.res !== null && inRng(e, state.rng5), favLabel)) state.btCity = null;
+}
+function renderBt2() {  // кривая графика 6
+  if (!drawCurve({panel: 'bt2', title: 'bttitle2', note: 'btnote2', plot: 'c6b', name: `Бэктест с ${DATA.startHour2}:00`, src: state.B6, p: state.p6},
+    state.btCity2, pnlE, e => e.res !== null && inRng(e, state.rng6), favLabel)) state.btCity2 = null;
+}
+function chart5() {
+  const B = btBuild(DATA.bt1 || [], state.rng5.lo, state.st5);
+  state.B5 = B.evs;
+  backtestBars({src: B.evs, skipped: B.skipped, p: state.p5, r: state.rng5, plot: 'c5', note: 'note5', hour: DATA.startHour, allowStart: state.st5,
+    onClick: c => { state.btCity = c; renderBt(); }, after: renderBt});
+}
+function chart6() {
+  const B = btBuild(DATA.bt2 || [], state.rng6.lo, state.st6);
+  state.B6 = B.evs;
+  backtestBars({src: B.evs, skipped: B.skipped, p: state.p6, r: state.rng6, plot: 'c6', note: 'note6', hour: DATA.startHour2, allowStart: state.st6,
+    onClick: c => { state.btCity2 = c; renderBt2(); }, after: renderBt2});
+}
+
+/* ───── управление ───── */
+function renderAll() {
+  document.getElementById('cnt').textContent = `выбрано ${sel.size} из ${CITIES.length}`;
+  if (DATA.onlyBacktest) { chart5(); return; }
+  chart1(); chart2(); chart3(); chart4(); chart5(); chart6();
+}
+const cbox = document.getElementById('cities');
+const cntAll = {}; E.forEach(e => cntAll[e.city] = (cntAll[e.city] || 0) + 1);
+CITIES.forEach(c => {
+  const l = document.createElement('label');
+  const i = document.createElement('input'); i.type = 'checkbox'; i.checked = true;
+  i.onchange = () => { i.checked ? sel.add(c) : sel.delete(c); renderAll(); };
+  l.append(i, ' ' + c + ' ');
+  const s = document.createElement('small'); s.textContent = cntAll[c]; l.append(s);
+  cbox.append(l);
+});
+const setAll = v => { sel.clear(); if (v) CITIES.forEach(c => sel.add(c)); cbox.querySelectorAll('input').forEach(i => i.checked = v); renderAll(); };
+document.getElementById('all').onclick = () => setAll(true);
+document.getElementById('none').onclick = () => setAll(false);
+['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].forEach(n => document.querySelectorAll(`input[name=${n}]`).forEach(r => r.onchange = () => { state[n] = r.value; renderAll(); }));
+[['st5', 'st5'], ['st6', 'st6']].forEach(([id, k]) => {
+  const el = document.getElementById(id);
+  el.onchange = () => { state[k] = el.checked; renderAll(); };
+});
+[['lo5', 'rng5', 'lo'], ['hi5', 'rng5', 'hi'], ['lo6', 'rng6', 'lo'], ['hi6', 'rng6', 'hi']].forEach(([id, k, f]) => {
+  const el = document.getElementById(id);
+  el.onchange = () => {
+    let v = parseFloat(el.value);
+    if (isNaN(v)) v = state[k][f];
+    v = Math.min(100, Math.max(0, f === 'lo' ? Math.round(v) : v));   // «От» — целые центы
+    el.value = v; state[k][f] = v; renderAll();
+  };
+});
+const stepDate = k => {
+  const o = [...document.getElementById('dsel').options].map(x => x.value), i = o.indexOf(state.date) + k;
+  if (i >= 0 && i < o.length) { state.date = o[i]; chart1(); }
+};
+document.getElementById('btclose').onclick = () => { state.btCity = null; document.getElementById('bt').hidden = true; };
+document.getElementById('btclose2').onclick = () => { state.btCity2 = null; document.getElementById('bt2').hidden = true; };
+document.getElementById('prev').onclick = () => stepDate(-1);
+document.getElementById('next').onclick = () => stepDate(1);
+document.getElementById('dsel').onchange = e => { state.date = e.target.value; chart1(); };
+document.addEventListener('keydown', e => {
+  if (state.p1 !== 'date' || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  if (e.key === 'ArrowLeft') stepDate(-1); else if (e.key === 'ArrowRight') stepDate(1);
+});
+if (DATA.onlyBacktest) document.querySelectorAll('[data-full]').forEach(el => el.remove());
+document.getElementById('summary').textContent = E.length
+  ? `События: ${E.length}, города: ${CITIES.length}, даты: ${E[0].d} … ${DATA.maxDate}. Фаворит = корзина, которая первой за день достигла ${DATA.thr}¢ (слоты с ${DATA.startHour}:00 по местному времени). Цены — ask из CLOB${DATA.interp ? ', между замерами линейно интерполированы по минутам (момент входа может быть интерполированным).' : ' (без интерполяции).'}`
+  : 'Событий не найдено.';
+renderAll();
+</script></body></html>
+"""
+
+
+def build_html(events, events2, a, g1=(), g2=()):
+    try:
+        from plotly.offline import get_plotlyjs
+        plotly_tag = "<script>" + get_plotlyjs() + "</script>"
+    except Exception:
+        plotly_tag = '<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>'
+    payload = dict(
+        events=events,
+        events2=events2,
+        maxDate=max((e["d"] for e in events + events2), default=""),
+        thr=int(a.thr) if float(a.thr).is_integer() else a.thr,
+        startHour=int(a.start_hour),
+        fee=a.fee,
+        startHour2=int(a.start_hour2),
+        bt1=list(g1),
+        bt2=list(g2),
+        includeAtStart=bool(a.include_at_start),
+        interp=not a.no_interp,
+        hi=a.hi,
+        onlyBacktest=bool(a.only_backtest),
+    )
+    thr_txt = str(int(a.thr)) if float(a.thr).is_integer() else str(a.thr)
+    hi_txt = str(int(a.hi)) if float(a.hi).is_integer() else str(a.hi)
+    title = (f"Бот «Фаворит»: бэктест {thr_txt}–{hi_txt}¢ с 00:00" if a.only_backtest
+             else f"Фаворит дорожает до {thr_txt}¢ (минутные цены)")
+    return (HTML.replace("__PLOTLY__", plotly_tag)
+            .replace("__TITLE__", title)
+            .replace("__HI__", hi_txt)
+            .replace("__THR__", thr_txt)
+            .replace("__START1__", str(int(a.start_hour)))
+            .replace("__START2__", str(int(a.start_hour2)))
+            .replace("__DATA__", json.dumps(payload, ensure_ascii=False, separators=(",", ":"))))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", default=DATA_DEFAULT, help="папка data_mining")
+    ap.add_argument("--clob-dir", default="", help="папка минутных цен (по умолчанию <data>/polymarket_clob_1min)")
+    ap.add_argument("--out", default="", help="путь HTML (по умолчанию data_mining/reports/fav_minute_report.html)")
+    ap.add_argument("--thr", "--lo", dest="thr", type=float, default=75.0,
+                    help="порог фаворита для графиков 1–4 и значение «От» по умолчанию в бэктестах, центов")
+    ap.add_argument("--hi", type=float, default=85.0, help="значение «До» по умолчанию в бэктестах, центов")
+    ap.add_argument("--cities", default="", help="только эти ICAO через запятую (отчёт бота)")
+    ap.add_argument("--only-backtest", action="store_true", help="только бэктест с --start-hour (отчёт бота)")
+    ap.add_argument("--start-hour", type=float, default=0.0, help="с какого локального часа следим")
+    ap.add_argument("--include-at-start", action="store_true",
+                    help="учитывать дни, где фаворит уже >= порога на первом слоте (момента 'дорожания' нет)")
+    ap.add_argument("--fee", type=float, default=0.012, help="комиссия бэктеста, USD на контракт")
+    ap.add_argument("--start-hour2", type=float, default=12.0, help="второй час старта для графика 6 (бэктест «с полудня»)")
+    ap.add_argument("--interp", action="store_true",
+                    help="интерполировать пропущенные минуты (по умолчанию нет: вход только по реальной цене)")
+    ap.add_argument("--since", default="", help="не раньше этой даты YYYY-MM-DD")
+    ap.add_argument("--trace", default="", help="печать динамики цен для ICAO:YYYY-MM-DD (отладка)")
+    a = ap.parse_args()
+    a.no_interp = not a.interp
+    a.clob_dir = a.clob_dir or os.path.join(a.data, "polymarket_clob_1min")
+
+    win, n_gm = load_gamma_monthly(a.data)
+    print(f"Итоги Polymarket (месячные файлы gamma): файлов {n_gm}, исходов {len(win)}\n")
+    events, events2, diag, diag2, cov, g1, g2 = process_clob(a.data, win, a)
+    print_coverage(cov, a.data)
+    print("=== РЕЗУЛЬТАТ ===")
+    print(f"город-дней с данными после {a.start_hour:g}:00: {diag['groups']}")
+    print(f"событий (фаворит дошёл до {a.thr:g}¢): {len(events)}")
+    print(f"пропущено — фаворит не дошёл до порога: {diag['no_cross']}")
+    print(f"пропущено — уже >= порога на старте: {diag['at_start_skipped']}"
+          f"{'' if not diag['at_start_skipped'] else '  (включить: --include-at-start)'}")
+    print(f"без итога (нет в gamma monthly): {diag['unresolved']}")
+    if diag["win_not_in_event"]:
+        print(f"ВНИМАНИЕ: у {diag['win_not_in_event']} событий победившей корзины нет среди корзин CLOB — "
+              f"возможно, разные форматы меток; проверьте sig() / --trace")
+    res = [e["res"] for e in events if e["res"] is not None]
+    if res:
+        print(f"hit rate фаворита: {res.count('hit') / len(res):.1%} по {len(res)} событиям с известным итогом")
+
+    print(f"\n--- набор 2 (вход с {a.start_hour2:g}:00, для графика 6) ---")
+    print(f"событий: {len(events2)}; пропущено — не дошёл до порога после {a.start_hour2:g}:00: {diag2['no_cross']}; "
+          f"без итога: {diag2['unresolved']}")
+    res2 = [e["res"] for e in events2 if e["res"] is not None]
+    if res2:
+        print(f"hit rate: {res2.count('hit') / len(res2):.1%} по {len(res2)} событиям "
+              f"(с {a.start_hour:g}:00 было {res.count('hit') / len(res):.1%})" if res else
+              f"hit rate: {res2.count('hit') / len(res2):.1%} по {len(res2)} событиям")
+
+    out = a.out or os.path.join(a.data, "reports", "fav_minute_report.html")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(build_html(events, events2, a, g1, g2))
+    print(f"\nОтчёт: {out}")
+
+
+if __name__ == "__main__":
+    main()
