@@ -323,7 +323,7 @@ price_monitor:
   # % от account_balance — вся авто-торговля (обе стратегии) останавливается,
   # уведомление в Telegram отправляется всегда, звонок — если call_alert_enabled.
   risk:
-    total_max_loss_pct: 30
+    total_max_loss_pct: 15
     call_alert_enabled: true
     call_user: "@alexander_butakov_ds"
     call_max_attempts: 3

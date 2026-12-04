@@ -11,7 +11,7 @@ strategy:
   lot_size: 2                   # акций на сделку (поднимается до min_order_usd / цена, если меньше)
   start_grace_min: 5            # первая проверка в первые N минут суток -- "уже на начало суток" (пометка в сигнале)
   test_cities_limit: null       # торгуются все города файла
-  strategy_max_loss_pct: 30     # % от price_monitor.account_balance -- при превышении стратегия останавливается
+  strategy_max_loss_pct: 15     # % от price_monitor.account_balance ($100 -> $15) -- при превышении стратегия останавливается
   risk_call_alert_enabled: false
   summary_from_date: "2026-12-05"   # дневная сводка торговли считает итог с этой даты
 

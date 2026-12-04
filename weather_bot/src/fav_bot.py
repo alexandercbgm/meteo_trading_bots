@@ -257,7 +257,8 @@ class FavBot:
         report_dir = self.config.paths.report_dir
         base = [sys.executable, "-m", "src.fav_minute_report", "--data", self.config.paths.data_dir,
                 "--clob-dir", self.fb.minute_miner.output_dir, "--since", str(rcfg.since),
-                "--start-hour", "0", "--lo", str(self.monitor.low), "--hi", str(self.monitor.high)]
+                "--start-hour", "0", "--lo", str(self.monitor.low), "--hi", str(self.monitor.high),
+                "--lot", str(self.fb.strategy.lot_size), "--start-balance", str(self.trading_engine.account_balance)]
         jobs = [
             ("all", base + ["--out", os.path.join(report_dir, rcfg.all_cities_file)]),
             ("bot", base + ["--cities", ",".join(self.watched), "--only-backtest",

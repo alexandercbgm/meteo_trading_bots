@@ -402,6 +402,10 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 #cities small{color:var(--mut)}
 .note{color:var(--mut);font-size:12.5px;margin:4px 0 0}
 .plot{width:100%}
+.stats{display:flex;flex-direction:column;gap:4px;margin:6px 0 4px;font-size:13px}
+.stats .row{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
+.stats .lbl{font-weight:600;min-width:64px}
+.stats .g{color:#2e8b57}.stats .r{color:#c0392b}
 </style>
 __PLOTLY__
 </head><body><main>
@@ -472,8 +476,10 @@ __PLOTLY__
   <div id="bt" hidden style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 10px">
     <div class="ctl" style="justify-content:space-between;margin:0"><b id="bttitle"></b><button id="btclose" title="Закрыть">✕</button></div>
     <div id="c5b" class="plot" style="height:300px"></div>
+    <div id="btstats" class="stats"></div>
     <p class="note" id="btnote"></p>
   </div>
+  <div id="pst5" class="stats"></div>
   <div id="c5p" class="plot" style="height:320px"></div>
   <p class="note" id="note5p"></p>
   <div id="c5" class="plot" style="height:480px"></div>
@@ -496,8 +502,12 @@ __PLOTLY__
   <div id="bt2" hidden style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 10px">
     <div class="ctl" style="justify-content:space-between;margin:0"><b id="bttitle2"></b><button id="btclose2" title="Закрыть">✕</button></div>
     <div id="c6b" class="plot" style="height:300px"></div>
+    <div id="btstats2" class="stats"></div>
     <p class="note" id="btnote2"></p>
   </div>
+  <div id="pst6" class="stats"></div>
+  <div id="c6p" class="plot" style="height:320px"></div>
+  <p class="note" id="note6p"></p>
   <div id="c6" class="plot" style="height:480px"></div>
   <p class="note" id="note6"></p>
 </div>
@@ -685,15 +695,43 @@ function chart4() {
   document.getElementById('note4').textContent = `Слева в паре — максимальная серия промахов подряд у города (красный, левая ось). Справа — структура всех серий города (синий, правая ось): подпись «k: n» значит, что серий из k промахов подряд было n штук; внизу самые длинные серии. Города отсортированы по макс. серии по возрастанию (при равенстве — по числу серий). Города без промахов тоже показаны (макс. серия 0).`;
 }
 
-/* ───── факт: реальные сделки бота (DATA.live), на 1 контракт, чтобы сравнивать с бэктестом ───── */
+/* ───── факт: реальные сделки бота (DATA.live), пересчитанные на лот бэктеста, чтобы сравнивать напрямую ───── */
 const LIVE = DATA.live || [];
-const liveC = t => t.pnl / (t.lot || 1);                       // результат сделки на 1 контракт, $
+const LOT = DATA.lot || 1, SB = DATA.startBalance || 100;      // контрактов на сделку в бэктесте и стартовый баланс
+const CT = LOT === 1 ? '1 контракт' : `${LOT} конт.`;
+const liveC = t => t.pnl / (t.lot || 1) * LOT;                 // результат реальной сделки, пересчитанный на LOT контрактов, $
 const liveOf = (city, p) => LIVE.filter(t => sel.has(t.c) && (city === null || t.c === city) && inP(t, p));
 const LIVE_COLOR = '#e67e22';
 
 /* ───── графики 5–6: бэктест по городам (с разных часов старта) ───── */
 const fee = () => DATA.fee || 0;
-const pnlE = e => (e.res === 'hit' ? (100 - e.favp) : -e.favp) / 100 - fee();   // покупка всегда по фактическому ask
+const pnlE = e => ((e.res === 'hit' ? (100 - e.favp) : -e.favp) / 100 - fee()) * LOT;   // покупка всегда по фактическому ask
+
+/* Показатели как в старых отчётах: сделки, баланс, P&L, макс. просадка (по балансу на конец дня, от пика). */
+function btStats(items, dateOf, pnlOf, hitOf) {
+  const byDay = {}; items.forEach(x => { byDay[dateOf(x)] = (byDay[dateOf(x)] || 0) + pnlOf(x); });
+  let bal = SB, peak = SB, dd = 0, ddPct = 0;
+  Object.keys(byDay).sort().forEach(d => {
+    bal += byDay[d]; if (bal > peak) peak = bal;
+    if (peak - bal > dd) { dd = peak - bal; ddPct = peak ? dd / peak * 100 : 0; }
+  });
+  const sorted = [...items].sort((a, b) => dateOf(a).localeCompare(dateOf(b)));
+  let streak = 0, maxStreak = 0; sorted.forEach(x => { if (hitOf(x)) streak = 0; else maxStreak = Math.max(maxStreak, ++streak); });
+  const wins = items.filter(hitOf).length;
+  return {n: items.length, wins, bal, pnl: bal - SB, pct: (bal - SB) / SB * 100, dd, ddPct, maxStreak};
+}
+function statsRow(label, st, full) {
+  if (!st.n) return `<div class="row"><span class="lbl">${label}:</span><span class="note">нет сделок</span></div>`;
+  const c = st.pnl >= 0 ? 'g' : 'r', sign = st.pnl >= 0 ? '+' : '';
+  return `<div class="row"><span class="lbl">${label}:</span><span>Сделок: <b>${st.n}</b></span>` +
+    `<span>Выигрышей: <b>${st.wins} (${Math.round(100 * st.wins / st.n)}%)</b></span>` +
+    `<span>Баланс: <b>$${st.bal.toFixed(2)}</b></span>` +
+    `<span>P&amp;L: <b class="${c}">${money(st.pnl)} (${sign}${st.pct.toFixed(1)}%)</b></span>` +
+    (full ? `<span>Макс. просадка: <b>$${st.dd.toFixed(2)} (${st.ddPct.toFixed(1)}%)</b></span>` +
+            `<span>Макс. серия промахов: <b>${st.maxStreak}</b></span>` : '') + `</div>`;
+}
+const btS = evs => btStats(evs, e => e.d, pnlE, e => e.res === 'hit');
+const liveS = live => btStats(live, t => t.d, liveC, t => t.hit);
 const inRng = (e, r) => e.favp !== null && e.favp >= r.lo && e.favp <= r.hi;     // дешевле От / дороже До — не покупаем
 const r2 = x => Math.round(x * 100) / 100;
 const money = x => (x >= 0 ? '+' : '−') + '$' + Math.abs(x).toFixed(2);
@@ -721,7 +759,7 @@ function backtestBars(o) {
   const skipped = base.length - evs.length;
   const by = {}; evs.forEach(e => (by[e.city] ||= []).push(e));
   const rows = Object.entries(by).map(([c, arr]) => {
-    const pnl = arr.reduce((s, e) => s + pnlE(e), 0), stake = arr.reduce((s, e) => s + e.favp / 100, 0), wins = arr.filter(e => e.res === 'hit').length;
+    const pnl = arr.reduce((s, e) => s + pnlE(e), 0), stake = arr.reduce((s, e) => s + e.favp / 100 * LOT, 0), wins = arr.filter(e => e.res === 'hit').length;
     return {c, n: arr.length, wins, pnl, avg: pnl / arr.length, roi: pnl / stake * 100};
   }).sort((a, b) => b.pnl - a.pnl || a.c.localeCompare(b.c));
   const live = o.live ? liveOf(null, o.p) : [];
@@ -730,14 +768,14 @@ function backtestBars(o) {
   const liveTrace = live.length ? [{
     type: 'bar', name: 'Факт (реальные сделки)', x: names, y: names.map(c => liveBy[c] ? r2(liveBy[c].reduce((s, t) => s + liveC(t), 0)) : null),
     marker: {color: LIVE_COLOR}, customdata: names.map(c => liveBy[c] ? [liveBy[c].length, liveBy[c].filter(t => t.hit).length] : [0, 0]),
-    hovertemplate: '%{x}<br>факт: %{y} $ на 1 контракт<br>сделок %{customdata[0]}, выигрышей %{customdata[1]}<extra></extra>'
+    hovertemplate: `%{x}<br>факт: %{y} $ на ${CT}<br>сделок %{customdata[0]}, выигрышей %{customdata[1]}<extra></extra>`
   }] : [];
   Plotly.react(o.plot, [{
     type: 'bar', name: 'Бэктест', x: rows.map(r => r.c), y: rows.map(r => r2(r.pnl)), marker: {color: rows.map(r => r.pnl >= 0 ? '#2e8b57' : '#c0392b')},
     text: rows.map(r => money(r.pnl)), textposition: 'outside', cliponaxis: false, textfont: {size: 10},
     customdata: rows.map(r => [r.n, r.wins, Math.round(100 * r.wins / r.n), r2(r.avg), r.roi.toFixed(1)]),
     hovertemplate: '%{x}<br>итог: %{y} $<br>сделок %{customdata[0]}, выигрышей %{customdata[1]} (%{customdata[2]}%)<br>в среднем %{customdata[3]} $ за сделку, ROI %{customdata[4]}%<extra></extra>'
-  }, ...liveTrace], layout({showlegend: live.length > 0, barmode: 'group', yaxis: {title: 'Итог, $ (1 контракт на сделку)', gridcolor: css('--line'), zerolinecolor: css('--mut')},
+  }, ...liveTrace], layout({showlegend: live.length > 0, barmode: 'group', yaxis: {title: `Итог, $ (${CT} на сделку)`, gridcolor: css('--line'), zerolinecolor: css('--mut')},
     xaxis: {type: 'category', tickangle: -45, automargin: true, categoryorder: 'array', categoryarray: names, gridcolor: css('--line')}}), cfg);
   const el = document.getElementById(o.plot);
   if (!bound[o.plot] && el.on) {
@@ -745,17 +783,14 @@ function backtestBars(o) {
     bound[o.plot] = true;
   }
   const n = rows.reduce((s, r) => s + r.n, 0), tot = rows.reduce((s, r) => s + r.pnl, 0), w = rows.reduce((s, r) => s + r.wins, 0);
-  document.getElementById(o.note).textContent = `Бэктест (вход с ${o.hour}:00): в момент входа смотрим ask Yes фаворита (цены между замерами линейно интерполированы по минутам: ${DATA.interp ? 'да' : 'нет'}) и покупаем 1 контракт по этому ask, только если он от ${o.r.lo}¢ до ${o.r.hi}¢ включительно; выигрыш +(100 − цена), проигрыш −цена, комиссия $${fee()} за сделку. Итого по выбранным: ${n} сделок, ${w} выигрышей (${n ? Math.round(100 * w / n) : 0}%), результат ${money(tot)}. Пропущено по цене (ask вне диапазона): ${skipped} из ${base.length}. Города по убыванию результата.` +
+  document.getElementById(o.note).textContent = `Бэктест (вход с ${o.hour}:00): в момент входа смотрим ask Yes фаворита (цены между замерами линейно интерполированы по минутам: ${DATA.interp ? 'да' : 'нет'}) и покупаем ${CT} по этому ask, только если он от ${o.r.lo}¢ до ${o.r.hi}¢ включительно; выигрыш +(100 − цена), проигрыш −цена, комиссия $${fee()} за сделку. Итого по выбранным: ${n} сделок, ${w} выигрышей (${n ? Math.round(100 * w / n) : 0}%), результат ${money(tot)}. Пропущено по цене (ask вне диапазона): ${skipped} из ${base.length}. Города по убыванию результата.` +
     (o.allowStart
       ? ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, входим по первой доступной цене в ${o.hour}:00 (таких входов среди учтённых: ${base.filter(e => e.start && inRng(e, o.r)).length}).`
       : ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, не покупаем (галочка снята): ${(o.skipped || []).filter(e => sel.has(e.city) && inP(e, o.p)).length}.`) +
     (o.live ? (live.length
-      ? ` Оранжевые столбцы — факт: реальные сделки бота, результат пересчитан на 1 контракт (P&L сделки / лот): ${live.length} сделок, ${live.filter(t => t.hit).length} выигрышей, ${money(live.reduce((s, t) => s + liveC(t), 0))}.`
+      ? ` Оранжевые столбцы — факт: реальные сделки бота, результат пересчитан на ${CT} (P&L сделки / лот × ${LOT}): ${live.length} сделок, ${live.filter(t => t.hit).length} выигрышей, ${money(live.reduce((s, t) => s + liveC(t), 0))}.`
       : ' Реальных сделок бота за период пока нет.') : '');
-  if (o.plot === 'c5') {
-    document.getElementById('c5p').hidden = document.getElementById('note5p').hidden = !o.live;
-    if (o.live) portfolioCurve(evs, live, o.p);
-  }
+  portfolioCurve(o.plot.slice(1), evs, live, o.hour);
   o.after();
 }
 
@@ -766,9 +801,10 @@ function cumSeries(items, dateOf, pnlOf, startDate) {
   days.forEach(d => { cum += byDay[d]; xs.push(d); ys.push(r2(cum)); });
   return {xs, ys, cum};
 }
-function portfolioCurve(evs, live, p) {
-  const el = document.getElementById('c5p'), note = document.getElementById('note5p');
+function portfolioCurve(k, evs, live, hour) {
+  const el = document.getElementById(`c${k}p`), note = document.getElementById(`note${k}p`), stDiv = document.getElementById(`pst${k}`);
   if (!el) return;
+  stDiv.innerHTML = statsRow(`Бэктест (все выбранные города, с ${hour}:00)`, btS(evs), true) + (live.length ? statsRow('Факт', liveS(live), true) : '');
   const first = [...evs.map(e => e.d), ...live.map(t => t.d)].sort()[0];
   if (!first) { Plotly.purge(el); note.textContent = 'Нет сделок за период.'; return; }
   const start = dayStr(dayNum(first) - 1);
@@ -777,10 +813,11 @@ function portfolioCurve(evs, live, p) {
   if (live.length) traces.push({type: 'scatter', mode: 'lines+markers', name: 'Факт (реальные сделки)', x: lv.xs, y: lv.ys,
     line: {shape: 'hv', width: 2.2, color: LIVE_COLOR}, marker: {size: 6}});
   Plotly.react(el, traces, layout({showlegend: true, margin: {l: 60, r: 20, t: 10, b: 40},
-    xaxis: {type: 'date', gridcolor: css('--line')}, yaxis: {title: 'Накоплено, $ (1 контракт)', gridcolor: css('--line'), zerolinecolor: css('--mut')}}), cfg);
-  note.textContent = `Итог по выбранным городам: бэктест ${money(bt.cum)} за ${evs.length} сделок` +
-    (live.length ? `, факт ${money(lv.cum)} за ${live.length} сделок (на 1 контракт).` : '; реальных сделок бота за период пока нет.') +
-    ' Сравнение показывает, насколько живая торговля (цена исполнения, пропущенные минуты, задержки) отличается от бэктеста.';
+    xaxis: {type: 'date', gridcolor: css('--line')}, yaxis: {title: `Накоплено, $ (${CT})`, gridcolor: css('--line'), zerolinecolor: css('--mut')}}), cfg);
+  note.textContent = `Итоговая кривая по выбранным городам: бэктест ${money(bt.cum)} за ${evs.length} сделок` +
+    (live.length ? `, факт ${money(lv.cum)} за ${live.length} сделок (на ${CT}).` : '; реальных сделок бота за период пока нет.') +
+    (live.length ? ' Сравнение показывает, насколько живая торговля (цена исполнения, пропущенные минуты, задержки) отличается от бэктеста.' : '') +
+    ` Баланс и просадка считаются от стартового баланса $${SB} по балансу на конец каждого дня; P&L — на ${CT} за сделку.`;
 }
 
 function drawCurve(ids, c, pnl, ok, label) {
@@ -800,10 +837,12 @@ function drawCurve(ids, c, pnl, ok, label) {
   const live = ids.live ? liveOf(c, ids.p) : [];
   const lv = cumSeries(live, t => t.d, liveC, xs[0]);
   document.getElementById(ids.note).textContent = `Выигрышей ${wins} из ${arr.length} (${Math.round(100 * wins / arr.length)}%), макс. просадка от пика ${money(-dd)}. Кривая — накопленный результат по датам событий; зелёные точки — выигрыши, красные — проигрыши.` +
-    (ids.live ? (live.length ? ` Оранжевая линия — факт: ${live.length} реальных сделок бота, ${money(lv.cum)} на 1 контракт.` : ' Реальных сделок бота по городу за период пока нет.') : '');
+    (ids.live ? (live.length ? ` Оранжевая линия — факт: ${live.length} реальных сделок бота, ${money(lv.cum)} на ${CT}.` : ' Реальных сделок бота по городу за период пока нет.') : '');
+  const stEl = document.getElementById(ids.stats);
+  if (stEl) stEl.innerHTML = statsRow('Бэктест', btStats(arr, e => e.d, pnl, e => e.res === 'hit'), true) + (live.length ? statsRow('Факт', liveS(live), true) : '');
   panel.hidden = false;
   const liveTr = live.length ? [{type: 'scatter', mode: 'lines+markers', name: 'Факт', x: lv.xs, y: lv.ys, line: {shape: 'hv', width: 2, color: LIVE_COLOR},
-    marker: {size: 6}, hoverinfo: 'text', text: [`старт`].concat(live.map(t => `${t.d} · факт: ${t.b} по ${t.p}¢, лот ${t.lot}<br>${t.hit ? 'выигрыш' : 'проигрыш'} ${money(t.pnl)} (${money(liveC(t))} на 1 контракт)`))}] : [];
+    marker: {size: 6}, hoverinfo: 'text', text: [`старт`].concat(live.map(t => `${t.d} · факт: ${t.b} по ${t.p}¢, лот ${t.lot}<br>${t.hit ? 'выигрыш' : 'проигрыш'} ${money(t.pnl)} (${money(liveC(t))} на ${CT})`))}] : [];
   Plotly.react(ids.plot, [{type: 'scatter', mode: 'lines+markers', name: 'Бэктест', x: xs, y: ys, line: {shape: 'hv', width: 1.6, color: '#2a5db0'},
     marker: {size: 7, color: cols}, hoverinfo: 'text', text: txt}, ...liveTr],
     layout({showlegend: live.length > 0, margin: {l: 60, r: 20, t: 10, b: 40},
@@ -811,11 +850,11 @@ function drawCurve(ids, c, pnl, ok, label) {
   return true;
 }
 function renderBt() {   // кривая графика 5
-  if (!drawCurve({panel: 'bt', title: 'bttitle', note: 'btnote', plot: 'c5b', name: `Бэктест с ${DATA.startHour}:00`, src: state.B5, p: state.p5, live: LIVE.length > 0},
+  if (!drawCurve({panel: 'bt', title: 'bttitle', note: 'btnote', stats: 'btstats', plot: 'c5b', name: `Бэктест с ${DATA.startHour}:00`, src: state.B5, p: state.p5, live: LIVE.length > 0},
     state.btCity, pnlE, e => e.res !== null && inRng(e, state.rng5), favLabel)) state.btCity = null;
 }
 function renderBt2() {  // кривая графика 6
-  if (!drawCurve({panel: 'bt2', title: 'bttitle2', note: 'btnote2', plot: 'c6b', name: `Бэктест с ${DATA.startHour2}:00`, src: state.B6, p: state.p6},
+  if (!drawCurve({panel: 'bt2', title: 'bttitle2', note: 'btnote2', stats: 'btstats2', plot: 'c6b', name: `Бэктест с ${DATA.startHour2}:00`, src: state.B6, p: state.p6},
     state.btCity2, pnlE, e => e.res !== null && inRng(e, state.rng6), favLabel)) state.btCity2 = null;
 }
 function chart5() {
@@ -905,6 +944,8 @@ def build_html(events, events2, a, g1=(), g2=(), live=()):
         includeAtStart=bool(a.include_at_start),
         interp=not a.no_interp,
         hi=a.hi,
+        lot=a.lot,
+        startBalance=a.start_balance,
         onlyBacktest=bool(a.only_backtest),
         live=list(live),
     )
@@ -935,6 +976,8 @@ def main():
     ap.add_argument("--include-at-start", action="store_true",
                     help="учитывать дни, где фаворит уже >= порога на первом слоте (момента 'дорожания' нет)")
     ap.add_argument("--fee", type=float, default=0.012, help="комиссия бэктеста, USD на контракт")
+    ap.add_argument("--lot", type=float, default=1.0, help="контрактов на сделку в бэктесте (бот передаёт свой лот)")
+    ap.add_argument("--start-balance", type=float, default=100.0, help="стартовый баланс для баланса и просадки, $")
     ap.add_argument("--start-hour2", type=float, default=12.0, help="второй час старта для графика 6 (бэктест «с полудня»)")
     ap.add_argument("--interp", action="store_true",
                     help="интерполировать пропущенные минуты (по умолчанию нет: вход только по реальной цене)")
