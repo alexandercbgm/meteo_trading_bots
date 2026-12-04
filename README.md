@@ -49,7 +49,11 @@ study, entry at the real minute price without interpolation):
 
 - `data_mining/reports/fav_minute_report_all.html` — all cities, all charts;
 - `data_mining/reports/fav_minute_report_bot.html` — the bot's cities, backtest only
-  (buy by ask from 00:00 within 75–85¢).
+  (buy by ask from 00:00 within 75–85¢), with the bot's real trades on top: a total
+  curve "backtest vs live", orange "live" bars per city and a live line on each city's
+  curve. Live results come from the trade journals (`trades_*.jsonl`, strategy set
+  `fav_threshold`, from `reports.since`) and are scaled to 1 contract (P&L / lot) so they
+  compare directly with the backtest.
 
 All parameters (thresholds, lot, cities file, miner and report settings) are in
 `config/fav_bot.yaml`; it has no secrets, so it can be copied to the server as is.

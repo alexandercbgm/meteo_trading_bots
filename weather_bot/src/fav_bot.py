@@ -261,6 +261,7 @@ class FavBot:
         jobs = [
             ("all", base + ["--out", os.path.join(report_dir, rcfg.all_cities_file)]),
             ("bot", base + ["--cities", ",".join(self.watched), "--only-backtest",
+                            "--live-trades-dir", self.trading_engine.store.trading_dir, "--live-strategy", STRATEGY_SET,
                             "--out", os.path.join(report_dir, rcfg.bot_file)]),
         ]
         def run_jobs():

@@ -151,6 +151,31 @@ def fnum(x, nd=1):
 
 
 # ───────────────────────── загрузка ─────────────────────────
+def load_live_trades(trades_dir, strategy_set, since, cities):
+    """Реальные сделки бота из журналов trades_<YYYY_MM_DD>.jsonl (TradingEngine): только разрешённые позиции
+    стратегии strategy_set с даты since; cities -- множество ICAO или None. Для линии факта на бэктесте."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(trades_dir, "trades_????_??_??.jsonl"))):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except (ValueError, json.JSONDecodeError):
+                    continue
+                if r.get("strategy_set") != strategy_set or r.get("status") != "resolved" or r.get("pnl_net") is None:
+                    continue
+                d = str(r.get("opened_date") or "")
+                if (since and d < since) or (cities and r.get("icao") not in cities):
+                    continue
+                lot = float(r.get("lot") or 0) or 1.0
+                price = r.get("fill_price") if r.get("fill_price") is not None else r.get("order_price")
+                out.append(dict(d=d, c=r.get("city") or r.get("icao"), pnl=round(float(r["pnl_net"]), 4), lot=lot,
+                                p=fnum(float(price) * 100) if price is not None else None, hit=bool(r.get("hit")),
+                                b=str(r.get("bet_label") or "")))
+    out.sort(key=lambda x: (x["d"], x["c"]))
+    return out
+
+
 def load_gamma_monthly(data):
     files = [p for p in glob.glob(f"{data}/polymarket_gamma/*.jsonl")
              if re.search(r"polymarket_gamma_\d{4}_\d{2}\.jsonl$", os.path.basename(p))]
@@ -449,6 +474,8 @@ __PLOTLY__
     <div id="c5b" class="plot" style="height:300px"></div>
     <p class="note" id="btnote"></p>
   </div>
+  <div id="c5p" class="plot" style="height:320px"></div>
+  <p class="note" id="note5p"></p>
   <div id="c5" class="plot" style="height:480px"></div>
   <p class="note" id="note5"></p>
 </div>
@@ -658,6 +685,12 @@ function chart4() {
   document.getElementById('note4').textContent = `Слева в паре — максимальная серия промахов подряд у города (красный, левая ось). Справа — структура всех серий города (синий, правая ось): подпись «k: n» значит, что серий из k промахов подряд было n штук; внизу самые длинные серии. Города отсортированы по макс. серии по возрастанию (при равенстве — по числу серий). Города без промахов тоже показаны (макс. серия 0).`;
 }
 
+/* ───── факт: реальные сделки бота (DATA.live), на 1 контракт, чтобы сравнивать с бэктестом ───── */
+const LIVE = DATA.live || [];
+const liveC = t => t.pnl / (t.lot || 1);                       // результат сделки на 1 контракт, $
+const liveOf = (city, p) => LIVE.filter(t => sel.has(t.c) && (city === null || t.c === city) && inP(t, p));
+const LIVE_COLOR = '#e67e22';
+
 /* ───── графики 5–6: бэктест по городам (с разных часов старта) ───── */
 const fee = () => DATA.fee || 0;
 const pnlE = e => (e.res === 'hit' ? (100 - e.favp) : -e.favp) / 100 - fee();   // покупка всегда по фактическому ask
@@ -691,13 +724,20 @@ function backtestBars(o) {
     const pnl = arr.reduce((s, e) => s + pnlE(e), 0), stake = arr.reduce((s, e) => s + e.favp / 100, 0), wins = arr.filter(e => e.res === 'hit').length;
     return {c, n: arr.length, wins, pnl, avg: pnl / arr.length, roi: pnl / stake * 100};
   }).sort((a, b) => b.pnl - a.pnl || a.c.localeCompare(b.c));
-  const names = rows.map(r => r.c);
+  const live = o.live ? liveOf(null, o.p) : [];
+  const liveBy = {}; live.forEach(t => (liveBy[t.c] ||= []).push(t));
+  const names = rows.map(r => r.c).concat(Object.keys(liveBy).filter(c => !by[c]).sort());
+  const liveTrace = live.length ? [{
+    type: 'bar', name: 'Факт (реальные сделки)', x: names, y: names.map(c => liveBy[c] ? r2(liveBy[c].reduce((s, t) => s + liveC(t), 0)) : null),
+    marker: {color: LIVE_COLOR}, customdata: names.map(c => liveBy[c] ? [liveBy[c].length, liveBy[c].filter(t => t.hit).length] : [0, 0]),
+    hovertemplate: '%{x}<br>факт: %{y} $ на 1 контракт<br>сделок %{customdata[0]}, выигрышей %{customdata[1]}<extra></extra>'
+  }] : [];
   Plotly.react(o.plot, [{
-    type: 'bar', x: names, y: rows.map(r => r2(r.pnl)), marker: {color: rows.map(r => r.pnl >= 0 ? '#2e8b57' : '#c0392b')},
+    type: 'bar', name: 'Бэктест', x: rows.map(r => r.c), y: rows.map(r => r2(r.pnl)), marker: {color: rows.map(r => r.pnl >= 0 ? '#2e8b57' : '#c0392b')},
     text: rows.map(r => money(r.pnl)), textposition: 'outside', cliponaxis: false, textfont: {size: 10},
     customdata: rows.map(r => [r.n, r.wins, Math.round(100 * r.wins / r.n), r2(r.avg), r.roi.toFixed(1)]),
     hovertemplate: '%{x}<br>итог: %{y} $<br>сделок %{customdata[0]}, выигрышей %{customdata[1]} (%{customdata[2]}%)<br>в среднем %{customdata[3]} $ за сделку, ROI %{customdata[4]}%<extra></extra>'
-  }], layout({showlegend: false, yaxis: {title: 'Итог, $ (1 контракт на сделку)', gridcolor: css('--line'), zerolinecolor: css('--mut')},
+  }, ...liveTrace], layout({showlegend: live.length > 0, barmode: 'group', yaxis: {title: 'Итог, $ (1 контракт на сделку)', gridcolor: css('--line'), zerolinecolor: css('--mut')},
     xaxis: {type: 'category', tickangle: -45, automargin: true, categoryorder: 'array', categoryarray: names, gridcolor: css('--line')}}), cfg);
   const el = document.getElementById(o.plot);
   if (!bound[o.plot] && el.on) {
@@ -708,8 +748,39 @@ function backtestBars(o) {
   document.getElementById(o.note).textContent = `Бэктест (вход с ${o.hour}:00): в момент входа смотрим ask Yes фаворита (цены между замерами линейно интерполированы по минутам: ${DATA.interp ? 'да' : 'нет'}) и покупаем 1 контракт по этому ask, только если он от ${o.r.lo}¢ до ${o.r.hi}¢ включительно; выигрыш +(100 − цена), проигрыш −цена, комиссия $${fee()} за сделку. Итого по выбранным: ${n} сделок, ${w} выигрышей (${n ? Math.round(100 * w / n) : 0}%), результат ${money(tot)}. Пропущено по цене (ask вне диапазона): ${skipped} из ${base.length}. Города по убыванию результата.` +
     (o.allowStart
       ? ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, входим по первой доступной цене в ${o.hour}:00 (таких входов среди учтённых: ${base.filter(e => e.start && inRng(e, o.r)).length}).`
-      : ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, не покупаем (галочка снята): ${(o.skipped || []).filter(e => sel.has(e.city) && inP(e, o.p)).length}.`);
+      : ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, не покупаем (галочка снята): ${(o.skipped || []).filter(e => sel.has(e.city) && inP(e, o.p)).length}.`) +
+    (o.live ? (live.length
+      ? ` Оранжевые столбцы — факт: реальные сделки бота, результат пересчитан на 1 контракт (P&L сделки / лот): ${live.length} сделок, ${live.filter(t => t.hit).length} выигрышей, ${money(live.reduce((s, t) => s + liveC(t), 0))}.`
+      : ' Реальных сделок бота за период пока нет.') : '');
+  if (o.plot === 'c5') {
+    document.getElementById('c5p').hidden = document.getElementById('note5p').hidden = !o.live;
+    if (o.live) portfolioCurve(evs, live, o.p);
+  }
   o.after();
+}
+
+function cumSeries(items, dateOf, pnlOf, startDate) {
+  const byDay = {}; items.forEach(x => { byDay[dateOf(x)] = (byDay[dateOf(x)] || 0) + pnlOf(x); });
+  const days = Object.keys(byDay).sort(); let cum = 0;
+  const xs = [startDate], ys = [0];
+  days.forEach(d => { cum += byDay[d]; xs.push(d); ys.push(r2(cum)); });
+  return {xs, ys, cum};
+}
+function portfolioCurve(evs, live, p) {
+  const el = document.getElementById('c5p'), note = document.getElementById('note5p');
+  if (!el) return;
+  const first = [...evs.map(e => e.d), ...live.map(t => t.d)].sort()[0];
+  if (!first) { Plotly.purge(el); note.textContent = 'Нет сделок за период.'; return; }
+  const start = dayStr(dayNum(first) - 1);
+  const bt = cumSeries(evs, e => e.d, pnlE, start), lv = cumSeries(live, t => t.d, liveC, start);
+  const traces = [{type: 'scatter', mode: 'lines+markers', name: 'Бэктест', x: bt.xs, y: bt.ys, line: {shape: 'hv', width: 1.8, color: '#2a5db0'}, marker: {size: 5}}];
+  if (live.length) traces.push({type: 'scatter', mode: 'lines+markers', name: 'Факт (реальные сделки)', x: lv.xs, y: lv.ys,
+    line: {shape: 'hv', width: 2.2, color: LIVE_COLOR}, marker: {size: 6}});
+  Plotly.react(el, traces, layout({showlegend: true, margin: {l: 60, r: 20, t: 10, b: 40},
+    xaxis: {type: 'date', gridcolor: css('--line')}, yaxis: {title: 'Накоплено, $ (1 контракт)', gridcolor: css('--line'), zerolinecolor: css('--mut')}}), cfg);
+  note.textContent = `Итог по выбранным городам: бэктест ${money(bt.cum)} за ${evs.length} сделок` +
+    (live.length ? `, факт ${money(lv.cum)} за ${live.length} сделок (на 1 контракт).` : '; реальных сделок бота за период пока нет.') +
+    ' Сравнение показывает, насколько живая торговля (цена исполнения, пропущенные минуты, задержки) отличается от бэктеста.';
 }
 
 function drawCurve(ids, c, pnl, ok, label) {
@@ -726,16 +797,21 @@ function drawCurve(ids, c, pnl, ok, label) {
       (win && p <= 0 ? `<br>(контракт выиграл: +${r2(100 - e.favp)}¢, но комиссия ${r2(fee() * 100)}¢ больше)` : '') + `<br>накоплено ${money(cum)}`);
   });
   document.getElementById(ids.title).textContent = `${ids.name}: ${c} — ${money(cum)} за ${arr.length} сделок`;
-  document.getElementById(ids.note).textContent = `Выигрышей ${wins} из ${arr.length} (${Math.round(100 * wins / arr.length)}%), макс. просадка от пика ${money(-dd)}. Кривая — накопленный результат по датам событий; зелёные точки — выигрыши, красные — проигрыши.`;
+  const live = ids.live ? liveOf(c, ids.p) : [];
+  const lv = cumSeries(live, t => t.d, liveC, xs[0]);
+  document.getElementById(ids.note).textContent = `Выигрышей ${wins} из ${arr.length} (${Math.round(100 * wins / arr.length)}%), макс. просадка от пика ${money(-dd)}. Кривая — накопленный результат по датам событий; зелёные точки — выигрыши, красные — проигрыши.` +
+    (ids.live ? (live.length ? ` Оранжевая линия — факт: ${live.length} реальных сделок бота, ${money(lv.cum)} на 1 контракт.` : ' Реальных сделок бота по городу за период пока нет.') : '');
   panel.hidden = false;
-  Plotly.react(ids.plot, [{type: 'scatter', mode: 'lines+markers', x: xs, y: ys, line: {shape: 'hv', width: 1.6, color: '#2a5db0'},
-    marker: {size: 7, color: cols}, hoverinfo: 'text', text: txt}],
-    layout({showlegend: false, margin: {l: 60, r: 20, t: 10, b: 40},
+  const liveTr = live.length ? [{type: 'scatter', mode: 'lines+markers', name: 'Факт', x: lv.xs, y: lv.ys, line: {shape: 'hv', width: 2, color: LIVE_COLOR},
+    marker: {size: 6}, hoverinfo: 'text', text: [`старт`].concat(live.map(t => `${t.d} · факт: ${t.b} по ${t.p}¢, лот ${t.lot}<br>${t.hit ? 'выигрыш' : 'проигрыш'} ${money(t.pnl)} (${money(liveC(t))} на 1 контракт)`))}] : [];
+  Plotly.react(ids.plot, [{type: 'scatter', mode: 'lines+markers', name: 'Бэктест', x: xs, y: ys, line: {shape: 'hv', width: 1.6, color: '#2a5db0'},
+    marker: {size: 7, color: cols}, hoverinfo: 'text', text: txt}, ...liveTr],
+    layout({showlegend: live.length > 0, margin: {l: 60, r: 20, t: 10, b: 40},
       xaxis: {type: 'date', gridcolor: css('--line')}, yaxis: {title: 'Накоплено, $', gridcolor: css('--line'), zerolinecolor: css('--mut')}}), cfg);
   return true;
 }
 function renderBt() {   // кривая графика 5
-  if (!drawCurve({panel: 'bt', title: 'bttitle', note: 'btnote', plot: 'c5b', name: `Бэктест с ${DATA.startHour}:00`, src: state.B5, p: state.p5},
+  if (!drawCurve({panel: 'bt', title: 'bttitle', note: 'btnote', plot: 'c5b', name: `Бэктест с ${DATA.startHour}:00`, src: state.B5, p: state.p5, live: LIVE.length > 0},
     state.btCity, pnlE, e => e.res !== null && inRng(e, state.rng5), favLabel)) state.btCity = null;
 }
 function renderBt2() {  // кривая графика 6
@@ -745,7 +821,7 @@ function renderBt2() {  // кривая графика 6
 function chart5() {
   const B = btBuild(DATA.bt1 || [], state.rng5.lo, state.st5);
   state.B5 = B.evs;
-  backtestBars({src: B.evs, skipped: B.skipped, p: state.p5, r: state.rng5, plot: 'c5', note: 'note5', hour: DATA.startHour, allowStart: state.st5,
+  backtestBars({src: B.evs, skipped: B.skipped, p: state.p5, r: state.rng5, plot: 'c5', note: 'note5', hour: DATA.startHour, allowStart: state.st5, live: DATA.onlyBacktest || LIVE.length > 0,
     onClick: c => { state.btCity = c; renderBt(); }, after: renderBt});
 }
 function chart6() {
@@ -810,7 +886,7 @@ renderAll();
 """
 
 
-def build_html(events, events2, a, g1=(), g2=()):
+def build_html(events, events2, a, g1=(), g2=(), live=()):
     try:
         from plotly.offline import get_plotlyjs
         plotly_tag = "<script>" + get_plotlyjs() + "</script>"
@@ -830,6 +906,7 @@ def build_html(events, events2, a, g1=(), g2=()):
         interp=not a.no_interp,
         hi=a.hi,
         onlyBacktest=bool(a.only_backtest),
+        live=list(live),
     )
     thr_txt = str(int(a.thr)) if float(a.thr).is_integer() else str(a.thr)
     hi_txt = str(int(a.hi)) if float(a.hi).is_integer() else str(a.hi)
@@ -862,6 +939,8 @@ def main():
     ap.add_argument("--interp", action="store_true",
                     help="интерполировать пропущенные минуты (по умолчанию нет: вход только по реальной цене)")
     ap.add_argument("--since", default="", help="не раньше этой даты YYYY-MM-DD")
+    ap.add_argument("--live-trades-dir", default="", help="папка журналов сделок бота (trades_*.jsonl) -- линия факта")
+    ap.add_argument("--live-strategy", default="fav_threshold", help="набор стратегий TradingEngine для линии факта")
     ap.add_argument("--trace", default="", help="печать динамики цен для ICAO:YYYY-MM-DD (отладка)")
     a = ap.parse_args()
     a.no_interp = not a.interp
@@ -897,7 +976,11 @@ def main():
     out = a.out or os.path.join(a.data, "reports", "fav_minute_report.html")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
-        f.write(build_html(events, events2, a, g1, g2))
+        live = load_live_trades(a.live_trades_dir, a.live_strategy, a.since,
+                                set(a.cities.split(",")) if a.cities else None) if a.live_trades_dir else []
+        if a.live_trades_dir:
+            print(f"Реальных сделок ({a.live_strategy}) для линии факта: {len(live)}")
+        f.write(build_html(events, events2, a, g1, g2, live))
     print(f"\nОтчёт: {out}")
 
 
