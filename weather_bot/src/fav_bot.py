@@ -73,6 +73,8 @@ class FavSignalMonitor:
         self.start_grace_min = int(getattr(fcfg, "start_grace_min", 5))
         self.state = _load_json(state_path, {})  # {"YYYY-MM-DD|ICAO": {"status", "bucket", "price", "time", "note"}}
         self._seen = set()  # (date, icao), уже проверенные этим процессом хотя бы раз
+        self._pending_note = {}  # key -> пометка "на начало суток/при запуске", пока ждём разрешения ничьей
+        self._tie_logged = set()  # key, по которым ничья уже записана в лог
 
     def _save(self):
         cutoff = (datetime.utcnow() - timedelta(days=14)).strftime("%Y-%m-%d")
@@ -108,12 +110,23 @@ class FavSignalMonitor:
             return
         price, bucket = max(hot, key=lambda x: x[0])  # если сразу несколько — самая дорогая
 
-        note = ""
+        note = self._pending_note.pop(key, "")
         minutes_into_day = now_local.hour * 60 + now_local.minute
         if first_check and minutes_into_day < self.start_grace_min:
             note = f"ℹ️ Уже на начало суток ставка стоила ≥ {self.low:.0f}¢"
         elif first_check:
             note = f"ℹ️ Бот запущен посреди дня ({snap['slot']}): ставка уже стоила ≥ {self.low:.0f}¢"
+
+        # Ничья: самую высокую цену в диапазоне покупки делят две (или больше) корзины -- фаворит ещё не определился.
+        # Ничего не покупаем и ждём следующих минут, пока одна из них не станет дороже остальных.
+        ties = [b["label"] for c, b in hot if c == price]
+        if len(ties) > 1 and price <= self.high:
+            if note:
+                self._pending_note[key] = note
+            if key not in self._tie_logged:
+                self._tie_logged.add(key)
+                self.logger.info(f"⏳ [Fav] {icao} {date_str} {snap['slot']}: ничья {', '.join(ties)} по {price}¢ — ждём, какая станет дороже")
+            return
 
         name = self.cities[icao]["name"]
         poly_url, _ = polymarket_today(icao, self.cities)

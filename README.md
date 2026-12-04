@@ -31,11 +31,13 @@ Every minute:
    Wunderground mining is off.
 2. **Signals** (`FavSignalMonitor`): for the cities in `config/watched_icaos_fav.yaml`
    (Shanghai, Austin, Buenos Aires, Jeddah, Panama City), from local midnight the bot
-   waits for the first bucket whose Yes ask reaches `low_price_cents` (75¢). If that
-   ask is at most `high_price_cents` (85¢), it buys `lot_size` (2) shares with a limit
+   waits for the first bucket whose Yes ask reaches `low_price_cents` (73¢). If that
+   ask is at most `high_price_cents` (80¢), it buys `lot_size` shares with a limit
    order at `high_price_cents` through the same `TradingEngine` as before (strategy set
    `fav_threshold`, "Favorite" in messages); if it is already more expensive, the day
-   is skipped. A bucket that is already ≥ 75¢ at the start of the day (or when the bot
+   is skipped. If two or more buckets share the top price inside the buying range, the
+   favorite is not decided yet: the bot waits for the next minutes until one of them is
+   more expensive than the others (the minute report's backtest does not model this wait). A bucket that is already ≥ 75¢ at the start of the day (or when the bot
    starts mid-day) is bought the same way, with a note in the signal message. One
    signal per city per day; the state is kept in `data_mining/trading/fav_signals.json`.
 
@@ -49,7 +51,7 @@ study, entry at the real minute price without interpolation):
 
 - `data_mining/reports/fav_minute_report_all.html` — all cities, all charts;
 - `data_mining/reports/fav_minute_report_bot.html` — the bot's cities, backtest only
-  (buy by ask from 00:00 within 75–85¢), with the bot's real trades on top: a total
+  (buy by ask from 00:00 within the bot's range), with the bot's real trades on top: a total
   curve "backtest vs live", orange "live" bars per city and a live line on each city's
   curve. Live results come from the trade journals (`trades_*.jsonl`, strategy set
   `fav_threshold`, from `reports.since`) and are scaled to 1 contract (P&L / lot) so they
