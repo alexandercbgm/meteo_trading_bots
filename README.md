@@ -37,7 +37,12 @@ Every minute:
    `fav_threshold`, "Favorite" in messages); if it is already more expensive, the day
    is skipped. If two or more buckets share the top price inside the buying range, the
    favorite is not decided yet: the bot waits for the next minutes until one of them is
-   more expensive than the others (the minute report's backtest does not model this wait). A bucket that is already ≥ 75¢ at the start of the day (or when the bot
+   more expensive than the others (the minute report's backtest does not model this wait).
+3. **Fast monitoring**: once a city without a signal for its day has a bucket at or above
+   `fast_monitor_threshold_cents` (70¢, just below the buying threshold), the bot checks
+   that city every `fast_monitor_interval_sec` seconds (15) between the minute runs,
+   requesting only that city's order books and writing nothing to the minute files. After
+   the signal (or a skipped day) the city goes back to once a minute. A bucket that is already ≥ 75¢ at the start of the day (or when the bot
    starts mid-day) is bought the same way, with a note in the signal message. One
    signal per city per day; the state is kept in `data_mining/trading/fav_signals.json`.
 

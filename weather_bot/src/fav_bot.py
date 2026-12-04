@@ -13,6 +13,10 @@ fav_bot.py
    заявкой по high_price_cents на lot_size акций; если дороже — день пропускается (так же считает бэктест отчёта).
    Если корзина уже >= нижнего порога в первую минуту суток (или при запуске бота посреди дня), сделка та же, но
    в уведомлении есть пометка.
+3. Частый мониторинг: если у города без сигнала за сегодня самая дорогая корзина уже >= fast_monitor_threshold_cents
+   (по умолчанию 70¢, чуть ниже порога покупки), до следующей минуты цены по нему проверяются каждые
+   fast_monitor_interval_sec секунд (15) — без записи в файлы; после сигнала (или пропуска дня) город снова
+   проверяется раз в минуту.
 
 Раз в сутки, сразу после полуночи по Сиэтлу (config.scheduler, как у старого бота): факт Polymarket за прошедший
 день, разрешение открытых позиций, сводки (майнинг, сигналы, торговля) и два отчёта на минутных данных
@@ -71,6 +75,7 @@ class FavSignalMonitor:
         self.high = float(fcfg.high_price_cents)
         self.auto_trading = bool(getattr(fcfg, "auto_trading", True))
         self.start_grace_min = int(getattr(fcfg, "start_grace_min", 5))
+        self.fast_threshold = float(getattr(fcfg, "fast_monitor_threshold_cents", self.low))
         self.state = _load_json(state_path, {})  # {"YYYY-MM-DD|ICAO": {"status", "bucket", "price", "time", "note"}}
         self._seen = set()  # (date, icao), уже проверенные этим процессом хотя бы раз
         self._pending_note = {}  # key -> пометка "на начало суток/при запуске", пока ждём разрешения ничьей
@@ -166,6 +171,26 @@ class FavSignalMonitor:
             now_local=now_local, signal_price_cents=price,
         )
 
+    def hot_cities(self, snapshots, previous=()):
+        """Города, которые нужно проверять чаще: без сигнала (и без пропуска) за их сегодняшнюю дату и с самой
+        дорогой корзиной >= fast_threshold. Город из previous, по которому в snapshots нет данных, остаётся."""
+        hot = set()
+        for icao in set(snapshots) | set(previous):
+            if icao not in self.watched:
+                continue
+            snap = snapshots.get(icao)
+            if snap is None:
+                if icao in previous:
+                    hot.add(icao)
+                continue
+            if f"{snap['date']}|{icao}" in self.state:
+                continue
+            asks = [b["ask_yes"] * 100 if b["ask_yes"] <= 1 else b["ask_yes"]
+                    for b in snap["buckets"] if b.get("ask_yes") is not None]
+            if asks and max(asks) >= self.fast_threshold:
+                hot.add(icao)
+        return hot
+
     def day_summary(self, date_str):
         lines = [f"🎯 <b>Сводка сигналов Favorite</b> за {date_str} #Signal_Summary",
                  f"Порог {self.low:.0f}–{self.high:.0f}¢"]
@@ -219,6 +244,8 @@ class FavBot:
         )
         self._seattle_tz = ZoneInfo(config.scheduler.seattle_timezone)
         self._last_pipeline_date = None
+        self.fast_interval_sec = float(getattr(fcfg, "fast_monitor_interval_sec", 15))
+        self._hot = set()  # города на частом мониторинге
 
     # ------------------------------------------------------------------ #
 
@@ -307,6 +334,15 @@ class FavBot:
         self.miner.stats = {k: v for k, v in self.miner.stats.items() if k >= target}
         self._last_pipeline_date = today_seattle
 
+    def _set_hot(self, hot):
+        if hot != self._hot:
+            added, removed = hot - self._hot, self._hot - hot
+            if added:
+                self.logger.info(f"⚡ Частый мониторинг (каждые {self.fast_interval_sec:g} сек): +{', '.join(sorted(added))}")
+            if removed:
+                self.logger.info(f"🐢 Снова раз в минуту: {', '.join(sorted(removed))}")
+        self._hot = hot
+
     def run(self):
         fcfg = self.fb.strategy
         self.logger.info(
@@ -323,10 +359,21 @@ class FavBot:
                         self._run_daily_pipeline()
                     snapshots = self.miner.run_cycle()
                     self.monitor.check(snapshots)
+                    self._set_hot(self.monitor.hot_cities(snapshots, self._hot))
                 except Exception as e:
                     self.logger.error(f"⚠️ Ошибка основного цикла: {e}")
                     self.telegram.send_message(f"🔴 <b>Ошибка бота Favorite</b>\n{e}")
-                time.sleep(max(1.0, 62 - time.time() % 60))  # следующий проход — в начале следующей минуты (+2 сек)
+                next_minute = (time.time() // 60 + 1) * 60 + 2  # следующий минутный проход — в начале минуты (+2 сек)
+                # частый мониторинг городов, у которых цена подошла к порогу покупки
+                while self._hot and next_minute - time.time() > self.fast_interval_sec + 1:
+                    time.sleep(self.fast_interval_sec)
+                    try:
+                        snapshots = self.miner.fetch_live(self._hot)
+                        self.monitor.check(snapshots)
+                        self._set_hot(self.monitor.hot_cities(snapshots, self._hot))
+                    except Exception as e:
+                        self.logger.error(f"⚠️ Ошибка частого мониторинга: {e}")
+                time.sleep(max(1.0, next_minute - time.time()))
         except KeyboardInterrupt:
             self.logger.info("⛔ Бот Favorite остановлен вручную.")
             self.telegram.send_message("⛔ <b>Бот Favorite остановлен вручную</b>")

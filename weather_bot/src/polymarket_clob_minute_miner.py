@@ -277,6 +277,37 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.written_keys.add((date_str, icao, slot))
 
+    def fetch_live(self, icaos):
+        """
+        Быстрый снимок цен только по городам icaos — для частого мониторинга между минутными проходами (см.
+        fav_bot.py, fast_monitor). В файл НЕ пишется (минутные данные пишет run_cycle). Бакеты — из кэша Gamma,
+        уже собранного минутным проходом; город без кэша пропускается. Возвращает тот же формат, что run_cycle,
+        но slot — с секундами ("HH:MM:SS").
+        """
+        cities, token_ids = [], []
+        for icao in icaos:
+            now_local = datetime.now(pytz.timezone(self.cities[icao]["tz"]))
+            markets = self._gamma_cache.get((icao, now_local.strftime("%Y-%m-%d")))
+            if markets:
+                cities.append((icao, now_local, markets))
+                token_ids += [t for m in markets for t in (m["yes_token"], m["no_token"])]
+        if not token_ids:
+            return {}
+        books = self._fetch_order_books(list(dict.fromkeys(token_ids)))
+        if not books:
+            return {}
+        result = {}
+        for icao, now_local, markets in cities:
+            buckets = []
+            for m in markets:
+                bid_yes, ask_yes = self._best_bid_ask(books.get(m["yes_token"]))
+                bid_no, ask_no = self._best_bid_ask(books.get(m["no_token"]))
+                buckets.append({"label": m["label"], "yes_token": m["yes_token"], "no_token": m["no_token"],
+                                "bid_yes": bid_yes, "ask_yes": ask_yes, "bid_no": bid_no, "ask_no": ask_no})
+            result[icao] = {"now_local": now_local, "date": now_local.strftime("%Y-%m-%d"),
+                            "slot": now_local.strftime("%H:%M:%S"), "buckets": buckets}
+        return result
+
     def prune_written_keys(self, keep_dates):
         """Не копить в памяти ключи прошедших дней (1440 минут × 47 городов в сутки)."""
         self.written_keys = {k for k in self.written_keys if k[0] in keep_dates}
