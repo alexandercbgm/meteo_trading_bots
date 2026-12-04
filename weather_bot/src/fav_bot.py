@@ -309,13 +309,13 @@ class FavBot:
 
     def run(self):
         fcfg = self.fb.strategy
-        self.logger.info("🚀 Бот Favorite запущен")
-        self.telegram.send_message(
-            f"✅ <b>Бот Favorite запущен</b>\nГорода: {', '.join(v['city'] for v in self.watched.values())}\n"
-            f"Покупка Yes при {fcfg.low_price_cents}–{fcfg.high_price_cents}¢, лот {fcfg.lot_size}, "
-            f"торговля {'включена' if getattr(fcfg, 'auto_trading', True) else 'ВЫКЛЮЧЕНА'}\n"
-            f"Майнинг цен: {len(self.cities)} городов, каждую минуту"
+        self.logger.info(
+            f"🚀 Бот Favorite запущен: города {', '.join(v['city'] for v in self.watched.values())}, "
+            f"покупка Yes при {fcfg.low_price_cents}–{fcfg.high_price_cents}¢, лот {fcfg.lot_size}, "
+            f"торговля {'включена' if getattr(fcfg, 'auto_trading', True) else 'ВЫКЛЮЧЕНА'}, "
+            f"майнинг цен: {len(self.cities)} городов, каждую минуту"
         )
+        self.telegram.send_message("✅ <b>Бот Favorite запущен</b>")
         try:
             while True:
                 try:
