@@ -338,6 +338,16 @@ class FavBot:
         self.miner.stats = {k: v for k, v in self.miner.stats.items() if k >= target}
         self._last_pipeline_date = today_seattle
 
+    def _log_timing(self, minute_sec, minute_cities, fast_times, fast_cities, late):
+        """Одна строка в лог за минуту: сколько длился минутный проход и частые проверки. Если частая проверка
+        дольше интервала или проверки опаздывают -- предупреждение (тогда интервал или число городов не тянем)."""
+        line = f"⏱️ Минутный проход: {minute_sec:.1f} с ({minute_cities} гор.)" if minute_sec is not None else "⏱️ Минутный проход: ошибка"
+        if fast_times:
+            line += (f"; частых проверок {len(fast_times)} по {fast_cities} гор., запрос в среднем "
+                     f"{sum(fast_times) / len(fast_times):.2f} с, макс {max(fast_times):.2f} с, опозданий {late}")
+        slow = fast_times and max(fast_times) > self.fast_interval_sec
+        (self.logger.warning if (slow or late) else self.logger.info)(line + (" -- НЕ УСПЕВАЕМ" if (slow or late) else ""))
+
     def _set_hot(self, hot):
         if hot != self._hot:
             added, removed = hot - self._hot, self._hot - hot
@@ -361,22 +371,38 @@ class FavBot:
                 try:
                     if self._should_run_pipeline_now():
                         self._run_daily_pipeline()
+                    t0 = time.time()
                     snapshots = self.miner.run_cycle()
                     self.monitor.check(snapshots)
                     self._set_hot(self.monitor.hot_cities(snapshots, self._hot))
+                    minute_sec, minute_cities = time.time() - t0, len(snapshots)
                 except Exception as e:
+                    minute_sec, minute_cities = None, 0
                     self.logger.error(f"⚠️ Ошибка основного цикла: {e}")
                     self.telegram.send_message(f"🔴 <b>Ошибка бота Favorite</b>\n{e}")
                 next_minute = (time.time() // 60 + 1) * 60 + 2  # следующий минутный проход — в начале минуты (+2 сек)
-                # частый мониторинг городов, у которых цена подошла к порогу покупки
-                while self._hot and next_minute - time.time() > self.fast_interval_sec + 1:
-                    time.sleep(self.fast_interval_sec)
+                # Частый мониторинг городов, у которых цена подошла к порогу покупки. Проверки идут по сетке
+                # (каждые fast_interval_sec от предыдущего начала), а не "пауза + проверка", чтобы время самого
+                # запроса не растягивало интервал; не успели к сроку -- считаем опоздание.
+                fast_times, fast_cities, late = [], 0, 0
+                next_fast = time.time() + self.fast_interval_sec
+                while self._hot and next_minute - next_fast > 1:
+                    wait = next_fast - time.time()
+                    if wait > 0:
+                        time.sleep(wait)
+                    else:
+                        late += 1
+                    t1 = time.time()
                     try:
+                        fast_cities = max(fast_cities, len(self._hot))
                         snapshots = self.miner.fetch_live(self._hot, self.fast_save_change_cents)
                         self.monitor.check(snapshots)
                         self._set_hot(self.monitor.hot_cities(snapshots, self._hot))
                     except Exception as e:
                         self.logger.error(f"⚠️ Ошибка частого мониторинга: {e}")
+                    fast_times.append(time.time() - t1)
+                    next_fast = max(next_fast + self.fast_interval_sec, time.time())
+                self._log_timing(minute_sec, minute_cities, fast_times, fast_cities, late)
                 time.sleep(max(1.0, next_minute - time.time()))
         except KeyboardInterrupt:
             self.logger.info("⛔ Бот Favorite остановлен вручную.")
