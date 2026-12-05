@@ -98,6 +98,7 @@ class FavSignalMonitor:
 
     def _check_city(self, icao, snap):
         date_str, now_local = snap["date"], snap["now_local"]
+        tstr = now_local.strftime("%H:%M:%S")  # время проверки с секундами -- и для минутных, и для частых снимков
         key = f"{date_str}|{icao}"
         if key in self.state:
             return
@@ -121,7 +122,7 @@ class FavSignalMonitor:
         if first_check and minutes_into_day < self.start_grace_min:
             note = f"ℹ️ Уже на начало суток ставка стоила ≥ {self.low:.0f}¢"
         elif first_check:
-            note = f"ℹ️ Бот запущен посреди дня ({snap['slot']}): ставка уже стоила ≥ {self.low:.0f}¢"
+            note = f"ℹ️ Бот запущен посреди дня ({tstr}): ставка уже стоила ≥ {self.low:.0f}¢"
 
         # Ничья: самую высокую цену в диапазоне покупки делят две (или больше) корзины -- фаворит ещё не определился.
         # Ничего не покупаем и ждём следующих минут, пока одна из них не станет дороже остальных.
@@ -131,19 +132,19 @@ class FavSignalMonitor:
                 self._pending_note[key] = note
             if key not in self._tie_logged:
                 self._tie_logged.add(key)
-                self.logger.info(f"⏳ [Fav] {icao} {date_str} {snap['slot']}: ничья {', '.join(ties)} по {price}¢ — ждём, какая станет дороже")
+                self.logger.info(f"⏳ [Fav] {icao} {date_str} {tstr}: ничья {', '.join(ties)} по {price}¢ — ждём, какая станет дороже")
             return
 
         name = self.cities[icao]["name"]
         poly_url, _ = polymarket_today(icao, self.cities)
         poly_link = f"<a href='{poly_url}'>Polymarket</a>" if poly_url else "Polymarket"
-        record = {"status": None, "bucket": bucket["label"], "price": price, "time": snap["slot"], "note": note}
+        record = {"status": None, "bucket": bucket["label"], "price": price, "time": tstr, "note": note}
 
         if price > self.high:
             record["status"] = "skipped_above_high"
             self.state[key] = record
             self._save()
-            self.logger.info(f"⏭️ [Fav] {icao} {date_str} {snap['slot']}: {bucket['label']} {price}¢ > {self.high:.0f}¢ — день пропущен")
+            self.logger.info(f"⏭️ [Fav] {icao} {date_str} {tstr}: {bucket['label']} {price}¢ > {self.high:.0f}¢ — день пропущен")
             self.telegram.send_message(
                 f"⏭️ <b>Favorite</b> {_city_tag(name)}\nСтавка <b>{bucket['label']}</b> по <b>{price:.1f}¢</b> не покупаем "
                 f"| {poly_link}" + (f"\n{note}" if note else "")
@@ -153,7 +154,7 @@ class FavSignalMonitor:
         record["status"] = "signal"
         self.state[key] = record
         self._save()
-        self.logger.info(f"🎯 [Fav] {icao} {date_str} {snap['slot']}: СИГНАЛ — {bucket['label']} за {price}¢")
+        self.logger.info(f"🎯 [Fav] {icao} {date_str} {tstr}: СИГНАЛ — {bucket['label']} за {price}¢")
         self.telegram.send_message(
             f"🎯 <b>Favorite</b> {_city_tag(name)}\nСтавка <b>{bucket['label']}</b> по <b>{price:.1f}¢</b> | {poly_link}"
             + (f"\n{note}" if note else "")
