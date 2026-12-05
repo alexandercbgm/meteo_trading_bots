@@ -38,6 +38,9 @@ Every minute:
    is skipped. If two or more buckets share the top price inside the buying range, the
    favorite is not decided yet: the bot waits for the next minutes until one of them is
    more expensive than the others (the minute report's backtest does not model this wait).
+   A bucket that is already ≥ `low_price_cents` at the start of the day (or when the bot
+   starts mid-day) is bought the same way, with a note in the signal message. One
+   signal per city per day; the state is kept in `data_mining/trading/fav_signals.json`.
 3. **Fast monitoring**: once a city without a signal for its day has a bucket at or above
    `fast_monitor_threshold_cents` (50¢), the bot checks
    that city every `fast_monitor_interval_sec` seconds (5) between the minute runs,
@@ -48,9 +51,7 @@ Every minute:
    `fast_save_change_cents` (2.5¢) or more from the last written value of that key (the minute
    snapshot is the base, then the last written change); a price appearing or disappearing
    (`null`) is always written. After the signal (or a skipped day) the city goes back to once
-   a minute. A bucket that is already ≥ 75¢ at the start of the day (or when the bot
-   starts mid-day) is bought the same way, with a note in the signal message. One
-   signal per city per day; the state is kept in `data_mining/trading/fav_signals.json`.
+   a minute.
 
 Once a day, right after midnight in Seattle (`config.scheduler`, as before): Polymarket
 actuals for the finished day, resolution of open positions, the trading summary
