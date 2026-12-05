@@ -1,16 +1,62 @@
 # config/watched_icaos_fav.yaml — города бота «Фаворит» (src/fav_bot.py). Пороги цены и лот -- общие, в fav_bot.yaml.
+# Список 05.12.2026: прибыльные на графике 5 отчёта fav75 (бэктест с 6:00, 6 месяцев, 75–100¢) до Miami включительно,
+# по убыванию результата.
 
 defaults:
   comment: ""
 
 watched_icaos:
-  ZSPD:
-    city: "Shanghai"
   KAUS:
     city: "Austin"
   SAEZ:
     city: "Buenos Aires"
+  ZSPD:
+    city: "Shanghai"
   OEJN:
     city: "Jeddah"
+  RKSI:
+    city: "Seoul"
+  EHAM:
+    city: "Amsterdam"
   MPMG:
     city: "Panama City"
+  RPLL:
+    city: "Manila"
+  KLAX:
+    city: "Los Angeles"
+  KHOU:
+    city: "Houston"
+  NZWN:
+    city: "Wellington"
+  KSFO:
+    city: "San Francisco"
+  LIMC:
+    city: "Milan"
+  EDDM:
+    city: "Munich"
+  EPWA:
+    city: "Warsaw"
+  KLGA:
+    city: "NYC"
+  CYYZ:
+    city: "Toronto"
+  ZGSZ:
+    city: "Shenzhen"
+  LFPG:
+    city: "Paris"
+  ZHHH:
+    city: "Wuhan"
+  WSSS:
+    city: "Singapore"
+  ZBAA:
+    city: "Beijing"
+  ZUUU:
+    city: "Chengdu"
+  ZUCK:
+    city: "Chongqing"
+  ZSQD:
+    city: "Qingdao"
+  KATL:
+    city: "Atlanta"
+  KMIA:
+    city: "Miami"
