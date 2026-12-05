@@ -41,11 +41,14 @@ Every minute:
 3. **Fast monitoring**: once a city without a signal for its day has a bucket at or above
    `fast_monitor_threshold_cents` (50¢), the bot checks
    that city every `fast_monitor_interval_sec` seconds (5) between the minute runs,
-   requesting only that city's order books. Such a snapshot is also written to the minute
-   file (with `snapshot_slot` as `HH:MM:SS`) when the buy price (ask Yes or ask No) of any
-   bucket has moved by `fast_save_change_cents` (5¢) or more since the city's last written
-   snapshot. After the signal (or a skipped day) the city goes back to once a minute. The
-   minute report reads such rows as their minute and keeps the last price of that minute. A bucket that is already ≥ 75¢ at the start of the day (or when the bot
+   requesting only that city's order books. These checks never touch the minute files: they
+   write one line per price that moved (bucket × Yes/No × bid/ask) to
+   `data_mining/polymarket_clob_1min/changes/polymarket_clob_changes_<date>.jsonl`
+   (`date, icao, city, time, timestamp, bucket, side, price, value, prev`) when it differs by
+   `fast_save_change_cents` (2.5¢) or more from the last written value of that key (the minute
+   snapshot is the base, then the last written change); a price appearing or disappearing
+   (`null`) is always written. After the signal (or a skipped day) the city goes back to once
+   a minute. A bucket that is already ≥ 75¢ at the start of the day (or when the bot
    starts mid-day) is bought the same way, with a note in the signal message. One
    signal per city per day; the state is kept in `data_mining/trading/fav_signals.json`.
 

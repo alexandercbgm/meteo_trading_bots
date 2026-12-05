@@ -15,8 +15,9 @@ fav_bot.py
    в уведомлении есть пометка.
 3. Частый мониторинг: если у города без сигнала за сегодня самая дорогая корзина уже >= fast_monitor_threshold_cents
    (по умолчанию 70¢, чуть ниже порога покупки), до следующей минуты цены по нему проверяются каждые
-   fast_monitor_interval_sec секунд (15); в файл такой снимок пишется, только если цена покупки какой-нибудь корзины
-   изменилась на fast_save_change_cents (5¢) и больше от последнего записанного. После сигнала (или пропуска дня)
+   fast_monitor_interval_sec секунд; минутные файлы при этом не трогаются, а в отдельный файл изменений
+   (polymarket_clob_1min/changes/) пишется по строке на каждую цену (корзина × Yes/No × bid/ask), сдвинувшуюся на
+   fast_save_change_cents (2.5¢) и больше от последнего записанного значения. После сигнала (или пропуска дня)
    город снова проверяется раз в минуту.
 
 Раз в сутки, сразу после полуночи по Сиэтлу (config.scheduler, как у старого бота): факт Polymarket за прошедший
@@ -284,9 +285,9 @@ class FavBot:
             lines.append(f"… и ещё {len(partial) - 10} городов с пропусками")
         stats = self.miner.stats.get(date_str, {})
         if stats:
-            problems = [f"{k}: {v}" for k, v in stats.items() if k not in ("cycles", "requests", "books_missing", "fast_saved")]
+            problems = [f"{k}: {v}" for k, v in stats.items() if k not in ("cycles", "requests", "books_missing", "fast_changes")]
             lines.append(f"Запросов CLOB: {stats.get('requests', 0)}, пропавших ордербуков: {stats.get('books_missing', 0)}, "
-                         f"частых снимков записано: {stats.get('fast_saved', 0)}"
+                         f"изменений цен из частых проверок: {stats.get('fast_changes', 0)}"
                          + (f"\nПроблемы API (UTC-сутки): {', '.join(problems)}" if problems else ""))
         return "\n".join(lines)
 

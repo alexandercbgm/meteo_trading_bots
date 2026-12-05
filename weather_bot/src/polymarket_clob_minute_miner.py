@@ -57,7 +57,9 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
         self._alert_last_ts = {}       # {problem: time.time()} последнего оповещения
         self._active_problems = set()  # проблемы, о которых уже предупредили и которые ещё не прошли
         self.stats = {}                # {date_utc: {"cycles", "requests", "books_missing", problem: count}} — для сводки
-        self._last_saved = {}          # icao -> {label: (ask_yes, ask_no)} последнего записанного снимка города
+        # icao -> {(label, side, price): value} -- последнее записанное значение каждой цены города: из минутного
+        # снимка, а после него -- из записанного изменения (см. _write_changes)
+        self._last_values = {}
 
     # ------------------------------------------------------------------ #
     # Файлы
@@ -277,29 +279,47 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
                 }
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.written_keys.add((date_str, icao, slot))
-        self._last_saved[icao] = {b["label"]: (b["ask_yes"], b["ask_no"]) for b in buckets}
+        self._last_values[icao] = {(b["label"], side, price): b[field] for b in buckets for side, price, field in (("yes", "bid", "bid_yes"), ("yes", "ask", "ask_yes"), ("no", "bid", "bid_no"), ("no", "ask", "ask_no"))}
 
-    def _changed_cents(self, icao, buckets):
-        """Наибольшее изменение цены покупки (ask Yes или ask No) любой корзины относительно последнего записанного
-        снимка города, в центах; появление или исчезновение цены считается изменением на 100¢."""
-        last = self._last_saved.get(icao)
-        if last is None:
-            return 100.0
-        biggest = 0.0
+    def _changes_path(self, date_str):
+        d = os.path.join(self.output_dir, "changes")
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, f"polymarket_clob_changes_{date_str.replace('-', '_')}.jsonl")
+
+    def _write_changes(self, icao, date_str, now_local, buckets, threshold_cents):
+        """
+        Изменения цен из частой проверки -- по строке на каждое значение (корзина × Yes/No × bid/ask), которое
+        сдвинулось на threshold_cents и больше от последнего записанного значения этого ключа (базой служит минутный
+        снимок, после него -- записанное изменение). Появление и исчезновение цены (null) пишутся всегда. Минутные
+        файлы при этом не трогаются. Возвращает число записанных изменений.
+        """
+        last = self._last_values.setdefault(icao, {})
+        time_str, ts = now_local.strftime("%H:%M:%S"), now_local.isoformat()
+        out = []
         for b in buckets:
-            for new, old in zip((b["ask_yes"], b["ask_no"]), last.get(b["label"], (None, None))):
+            for side, price, field in (("yes", "bid", "bid_yes"), ("yes", "ask", "ask_yes"), ("no", "bid", "bid_no"), ("no", "ask", "ask_no")):
+                key = (b["label"], side, price)
+                new, old = b[field], last.get(key)
                 if new is None and old is None:
                     continue
-                diff = 100.0 if (new is None or old is None) else abs(new - old) * 100
-                biggest = max(biggest, diff)
-        return biggest
+                if new is not None and old is not None and abs(new - old) * 100 < threshold_cents - 1e-9:
+                    continue
+                out.append({"date": date_str, "icao": icao, "city": self.cities[icao]["name"], "time": time_str,
+                            "timestamp": ts, "bucket": b["label"], "side": side, "price": price,
+                            "value": new, "prev": old})
+                last[key] = new
+        if out:
+            with open(self._changes_path(date_str), "a", encoding="utf-8") as f:
+                for rec in out:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return len(out)
 
     def fetch_live(self, icaos, save_change_cents=None):
         """
         Быстрый снимок цен только по городам icaos — для частого мониторинга между минутными проходами (см.
-        fav_bot.py, fast_monitor). В файл пишется, только если save_change_cents задан и цена покупки (ask Yes или
-        ask No) какой-нибудь корзины изменилась на столько центов или больше от последнего записанного снимка
-        города — тогда запись со slot "HH:MM:SS" рядом с минутными. Бакеты — из кэша Gamma,
+        fav_bot.py, fast_monitor). Минутные файлы не трогаются; если save_change_cents задан, в отдельный файл
+        изменений (changes/polymarket_clob_changes_<дата>.jsonl) пишутся только сдвинувшиеся значения -- см.
+        _write_changes. Бакеты — из кэша Gamma,
         уже собранного минутным проходом; город без кэша пропускается. Возвращает тот же формат, что run_cycle,
         но slot — с секундами ("HH:MM:SS").
         """
@@ -326,11 +346,9 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
             snap = {"now_local": now_local, "date": now_local.strftime("%Y-%m-%d"),
                     "slot": now_local.strftime("%H:%M:%S"), "buckets": buckets}
             if save_change_cents is not None:
-                change = self._changed_cents(icao, buckets)
-                if change >= save_change_cents:
-                    self._write_minute(icao, snap["date"], snap["slot"], now_local.isoformat(), buckets)
-                    self._count("fast_saved")
-                    self.logger.info(f"💾 [CLOB-1min] {icao} {snap['slot']}: цена изменилась на {change:.1f}¢ — снимок записан")
+                n = self._write_changes(icao, snap["date"], now_local, buckets, save_change_cents)
+                if n:
+                    self._count("fast_changes", n)
             result[icao] = snap
         return result
 
