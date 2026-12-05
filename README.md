@@ -39,8 +39,8 @@ Every minute:
    favorite is not decided yet: the bot waits for the next minutes until one of them is
    more expensive than the others (the minute report's backtest does not model this wait).
 3. **Fast monitoring**: once a city without a signal for its day has a bucket at or above
-   `fast_monitor_threshold_cents` (70¢, just below the buying threshold), the bot checks
-   that city every `fast_monitor_interval_sec` seconds (15) between the minute runs,
+   `fast_monitor_threshold_cents` (50¢), the bot checks
+   that city every `fast_monitor_interval_sec` seconds (5) between the minute runs,
    requesting only that city's order books. Such a snapshot is also written to the minute
    file (with `snapshot_slot` as `HH:MM:SS`) when the buy price (ask Yes or ask No) of any
    bucket has moved by `fast_save_change_cents` (5¢) or more since the city's last written
