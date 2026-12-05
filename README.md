@@ -53,7 +53,7 @@ Once a day, right after midnight in Seattle (`config.scheduler`, as before): Pol
 actuals for the finished day, resolution of open positions, the trading summary
 (`#Bet_Summary`, counted from `strategy.summary_from_date`), the signal summary
 (`#Signal_Summary`), the mining summary (`#Mining_Summary`: minutes captured per city,
-API problems) and two reports on the minute data from `reports.since`, built one after
+API problems) and two reports on the minute data from `reports.since` (06.12.2026), built one after
 another in separate processes (`src/fav_minute_report.py`, based on the `fav75_report.py`
 study, entry at the real minute price without interpolation):
 

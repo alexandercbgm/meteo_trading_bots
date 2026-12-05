@@ -27,6 +27,6 @@ minute_miner:
 
 reports:
   enabled: true
-  since: "2026-12-05"           # минутные данные с этой даты
+  since: "2026-12-06"           # минутные данные с этой даты
   all_cities_file: "fav_minute_report_all.html"   # в config.paths.report_dir
   bot_file: "fav_minute_report_bot.html"
