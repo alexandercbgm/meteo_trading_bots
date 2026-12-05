@@ -194,8 +194,7 @@ class FavSignalMonitor:
         return hot
 
     def day_summary(self, date_str):
-        lines = [f"🎯 <b>Сводка сигналов Favorite</b> за {date_str} #Signal_Summary",
-                 f"Порог {self.low:.0f}–{self.high:.0f}¢"]
+        lines = [f"🎯 <b>Сводка сигналов Favorite</b> за {date_str} #Signal_Summary"]
         for icao, cfg in self.watched.items():
             rec = self.state.get(f"{date_str}|{icao}")
             name = _city_tag(self.cities[icao]["name"])
