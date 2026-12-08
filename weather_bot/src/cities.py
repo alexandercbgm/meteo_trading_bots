@@ -142,9 +142,9 @@ CITIES = {
     "OEJN": {"name": "Jeddah", "slug": "jeddah", "tz": "Asia/Riyadh",
              "weather_url": "https://www.wunderground.com/hourly/sa/jeddah/OEJN",
              "windy_url": "https://www.windy.com/21.685/39.166?radar,21.678,39.166,15,p:cities"},
-    # "LTFM": {"name": "Istanbul", "slug": "istanbul", "tz": "Europe/Istanbul",
-    #          "weather_url": "https://www.weather.gov/wrh/timeseries?site=LTFM",
-    #          "windy_url": "https://www.windy.com/41.262/28.740?radar,41.260,28.739,15,p:cities"},
+    "LTFM": {"name": "Istanbul", "slug": "istanbul", "tz": "Europe/Istanbul",
+             "weather_url": "https://www.weather.gov/wrh/timeseries?site=LTFM",
+             "windy_url": "https://www.windy.com/41.262/28.740?radar,41.260,28.739,15,p:cities"},
     # "DNMM": {"name": "Lagos", "slug": "lagos", "tz": "Africa/Lagos",
     #          "weather_url": "https://www.wunderground.com/hourly/ng/lagos/DNMM",
     #          "windy_url": "https://www.windy.com/6.577/3.321?radar,6.578,3.322,15,p:cities"},
@@ -166,9 +166,9 @@ CITIES = {
     "RCSS": {"name": "Taipei", "slug": "taipei", "tz": "Asia/Taipei",
              "weather_url": "https://www.wunderground.com/hourly/tw/taipei/RCSS",
              "windy_url": "https://www.windy.com/25.069/121.552?radar,25.065,121.550,13,p:cities"},
-    # "VHHH": {"name": "Hong Kong", "slug": "hong-kong", "tz": "Asia/Hong_Kong",
-    #          "weather_url": "https://www.weather.gov.hk/en/cis/climat.htm",
-    #          "windy_url": "https://www.windy.com/22.302/114.174?radar,22.301,114.174,16,p:cities"},
+    "VHHH": {"name": "Hong Kong", "slug": "hong-kong", "tz": "Asia/Hong_Kong",
+             "weather_url": "https://www.weather.gov.hk/en/cis/climat.htm",
+             "windy_url": "https://www.windy.com/22.302/114.174?radar,22.301,114.174,16,p:cities"},
 
     # --- НОВЫЕ ГОРОДА 23.08.2026 ---
     # Jinan (ZSJN) и Zhengzhou (ZHCC) -- сняты с Polymarket (делистинг, 12.2026), больше нигде не используются.
