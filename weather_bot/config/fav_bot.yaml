@@ -26,8 +26,15 @@ minute_miner:
   min_books_ratio: 0.9          # получено меньше этой доли ордербуков -- оповещение
   gamma_retry_sec: 600          # событие города не нашлось -- повторить запрос Gamma не раньше чем через 10 минут
 
+min_market:                     # рынки минимальной температуры (lowest-temperature-in-...), у кого они есть
+  enabled: true                 # майнинг, сигналы "Favorite min" (только Telegram, без сделок), факт, сводки, отчёты
+  output_dir: "data_mining/polymarket_clob_1min_min"   # минутные цены min (остальные настройки -- из minute_miner)
+  actuals_dir: "data_mining/polymarket_gamma_min"      # факт min (те же имена файлов, что у факта max)
+
 reports:
   enabled: true
   since: "2026-12-06"           # минутные данные с этой даты
   all_cities_file: "fav_minute_report_all.html"   # в config.paths.report_dir
   bot_file: "fav_minute_report_bot.html"
+  all_cities_file_min: "fav_minute_report_all_min.html"   # то же по рынкам min
+  bot_file_min: "fav_minute_report_bot_min.html"

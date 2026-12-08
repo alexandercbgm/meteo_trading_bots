@@ -20,6 +20,11 @@ fav_bot.py
    fast_save_change_cents (2.5¢) и больше от последнего записанного значения. После сигнала (или пропуска дня)
    город снова проверяется раз в минуту.
 
+Рынки минимальной температуры (lowest-temperature-in-…, fav_bot.yaml: min_market) — всё то же отдельно: второй
+майнер (у каких городов событие на дату есть, те и майнятся — в свою папку), второй монитор сигналов «Favorite min»
+(только сигналы в Telegram, без сделок), свой факт, свои сводки и два своих отчёта. Сигналы по рынку максимальной
+температуры подписаны «Favorite max».
+
 Раз в сутки, сразу после полуночи по Сиэтлу (config.scheduler, как у старого бота): факт Polymarket за прошедший
 день, разрешение открытых позиций, сводки (майнинг, сигналы, торговля) и два отчёта на минутных данных
 (src/fav_minute_report.py, отдельным процессом — сбой или нехватка памяти при построении не трогают бота).
@@ -31,6 +36,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -65,7 +71,11 @@ def label_to_bucket(label, bucket_width):
 
 
 class FavSignalMonitor:
-    def __init__(self, fcfg, cities, watched, telegram, trading_engine, state_path, bucket_width, logger):
+    def __init__(self, fcfg, cities, watched, telegram, trading_engine, state_path, bucket_width, logger,
+                 kind="max", has_event=None):
+        self.kind = kind
+        self.title = f"Favorite {kind}"
+        self.has_event = has_event  # (date, icao) -> bool: было ли событие (для сводки min, где рынки не у всех)
         self.cities = cities
         self.watched = watched
         self.telegram = telegram
@@ -95,7 +105,7 @@ class FavSignalMonitor:
                 try:
                     self._check_city(icao, snap)
                 except Exception as e:
-                    self.logger.error(f"⚠️ [Fav] Ошибка проверки сигнала {icao}: {e}")
+                    self.logger.error(f"⚠️ [Fav {self.kind}] Ошибка проверки сигнала {icao}: {e}")
 
     def _check_city(self, icao, snap):
         date_str, now_local = snap["date"], snap["now_local"]
@@ -133,11 +143,13 @@ class FavSignalMonitor:
                 self._pending_note[key] = note
             if key not in self._tie_logged:
                 self._tie_logged.add(key)
-                self.logger.info(f"⏳ [Fav] {icao} {date_str} {tstr}: ничья {', '.join(ties)} по {price}¢ — ждём, какая станет дороже")
+                self.logger.info(f"⏳ [Fav {self.kind}] {icao} {date_str} {tstr}: ничья {', '.join(ties)} по {price}¢ — ждём, какая станет дороже")
             return
 
         name = self.cities[icao]["name"]
         poly_url, _ = polymarket_today(icao, self.cities)
+        if poly_url and self.kind == "min":
+            poly_url = poly_url.replace("/highest-temperature-in-", "/lowest-temperature-in-")
         poly_link = f"<a href='{poly_url}'>Polymarket</a>" if poly_url else "Polymarket"
         record = {"status": None, "bucket": bucket["label"], "price": price, "time": tstr, "note": note}
 
@@ -145,9 +157,9 @@ class FavSignalMonitor:
             record["status"] = "skipped_above_high"
             self.state[key] = record
             self._save()
-            self.logger.info(f"⏭️ [Fav] {icao} {date_str} {tstr}: {bucket['label']} {price}¢ > {self.high:.0f}¢ — день пропущен")
+            self.logger.info(f"⏭️ [Fav {self.kind}] {icao} {date_str} {tstr}: {bucket['label']} {price}¢ > {self.high:.0f}¢ — день пропущен")
             self.telegram.send_message(
-                f"⏭️ <b>Favorite</b> {_city_tag(name)}\nСтавка <b>{bucket['label']}</b> по <b>{price:.1f}¢</b> не покупаем "
+                f"⏭️ <b>{self.title}</b> {_city_tag(name)}\nСтавка <b>{bucket['label']}</b> по <b>{price:.1f}¢</b> не покупаем "
                 f"| {poly_link}" + (f"\n{note}" if note else "")
             )
             return
@@ -155,16 +167,16 @@ class FavSignalMonitor:
         record["status"] = "signal"
         self.state[key] = record
         self._save()
-        self.logger.info(f"🎯 [Fav] {icao} {date_str} {tstr}: СИГНАЛ — {bucket['label']} за {price}¢")
+        self.logger.info(f"🎯 [Fav {self.kind}] {icao} {date_str} {tstr}: СИГНАЛ — {bucket['label']} за {price}¢")
         self.telegram.send_message(
-            f"🎯 <b>Favorite</b> {_city_tag(name)}\nСтавка <b>{bucket['label']}</b> по <b>{price:.1f}¢</b> | {poly_link}"
+            f"🎯 <b>{self.title}</b> {_city_tag(name)}\nСтавка <b>{bucket['label']}</b> по <b>{price:.1f}¢</b> | {poly_link}"
             + (f"\n{note}" if note else "")
         )
         if not (self.auto_trading and self.trading_engine):
             return
         target_bucket, scale = label_to_bucket(bucket["label"], self.bucket_width)
         if target_bucket is None:
-            self.logger.error(f"❌ [Fav] {icao}: не разобрал лейбл корзины '{bucket['label']}' — позиция НЕ открыта")
+            self.logger.error(f"❌ [Fav {self.kind}] {icao}: не разобрал лейбл корзины '{bucket['label']}' — позиция НЕ открыта")
             return
         watch_cfg = dict(self.watched[icao])
         watch_cfg["strategy"] = "flat"
@@ -195,16 +207,22 @@ class FavSignalMonitor:
         return hot
 
     def day_summary(self, date_str):
-        lines = [f"🎯 <b>Сводка сигналов Favorite</b> за {date_str} #Signal_Summary"]
+        tag = "#Signal_Summary_Min" if self.kind == "min" else "#Signal_Summary"
+        lines = [f"🎯 <b>Сводка сигналов {self.title}</b> за {date_str} {tag}"]
+        no_market = []
         for icao, cfg in self.watched.items():
             rec = self.state.get(f"{date_str}|{icao}")
             name = _city_tag(self.cities[icao]["name"])
-            if rec is None:
+            if rec is None and self.has_event is not None and not self.has_event(date_str, icao):
+                no_market.append(name)
+            elif rec is None:
                 lines.append(f"{name}: нет сигнала (не дошла до {self.low:.0f}¢)")
             elif rec["status"] == "signal":
                 lines.append(f"{name}: ✅ {rec['bucket']} по {rec['price']:.1f}¢ в {rec['time']}" + (" (на старте)" if rec.get("note") else ""))
             else:
                 lines.append(f"{name}: ⏭️ {rec['bucket']} сразу по {rec['price']:.1f}¢ в {rec['time']}, выше порога")
+        if no_market:
+            lines.append(f"Нет рынка {self.kind} ({len(no_market)}): {', '.join(no_market)}")
         return "\n".join(lines)
 
 
@@ -244,12 +262,34 @@ class FavBot:
             os.path.join(trading_dir, "fav_signals.json"), self.bucket_width,
             build_logger("FavSignals", os.path.join(config.paths.log_dir, "fav_signals"), "fav_signals.log"),
         )
+
+        # Рынки минимальной температуры (lowest-temperature-in-...): свой майнер, факт и монитор сигналов (без сделок)
+        mm = getattr(fb, "min_market", None)
+        self.min_enabled = bool(getattr(mm, "enabled", True)) if mm is not None else True
+        self.miner_min = self.actuals_min = self.monitor_min = None
+        if self.min_enabled:
+            self.min_output_dir = getattr(mm, "output_dir", None) or "data_mining/polymarket_clob_1min_min"
+            self.min_actuals_dir = getattr(mm, "actuals_dir", None) or os.path.join(
+                os.path.dirname(config.paths.polymarket_gamma_dir.rstrip("/")), "polymarket_gamma_min")
+            mcfg_min = SimpleNamespace(**{**vars(fb.minute_miner), "output_dir": self.min_output_dir})
+            self.miner_min = PolymarketClobMinuteMiner(config, self.cities, self.telegram, mcfg_min, kind="min")
+            self.actuals_min = PolymarketActualsMiner(
+                config, self.cities, self.telegram, kind="min", data_dir=self.min_actuals_dir,
+                logger=build_logger("PolymarketActualsMinerMin", os.path.join(config.paths.log_dir, "polymarket_actuals_miner_min"),
+                                    "polymarket_actuals_miner_min.log"))
+            self.monitor_min = FavSignalMonitor(
+                fcfg, self.cities, self.watched, self.telegram, None,
+                os.path.join(trading_dir, "fav_signals_min.json"), self.bucket_width,
+                build_logger("FavSignalsMin", os.path.join(config.paths.log_dir, "fav_signals_min"), "fav_signals_min.log"),
+                kind="min", has_event=lambda d, icao: icao in self.miner_min.events_seen.get(d, set()),
+            )
         self._seattle_tz = ZoneInfo(config.scheduler.seattle_timezone)
         self._last_pipeline_date = None
         self.fast_interval_sec = float(getattr(fcfg, "fast_monitor_interval_sec", 15))
         save = getattr(fcfg, "fast_save_change_cents", None)
         self.fast_save_change_cents = float(save) if save not in (None, "") else None
-        self._hot = set()  # города на частом мониторинге
+        self._hot = set()  # города на частом мониторинге (рынок max)
+        self._hot_min = set()  # ... рынок min
 
     # ------------------------------------------------------------------ #
 
@@ -271,19 +311,28 @@ class FavBot:
             self.telegram.send_message(f"🔴 <b>{title}</b>\n{e}")
             return None
 
-    def _mining_summary(self, date_str):
-        cov = self.miner.day_coverage(date_str)
-        lines = [f"📋 <b>Сводка майнинга цен Polymarket</b> за {date_str} #Mining_Summary",
+    def _mining_summary(self, date_str, miner=None):
+        miner = miner or self.miner
+        cov = miner.day_coverage(date_str)
+        tag = "#Mining_Summary_Min" if miner.kind == "min" else "#Mining_Summary"
+        lines = [f"📋 <b>Сводка майнинга цен Polymarket {miner.kind}</b> за {date_str} {tag}",
                  "Минут снято из 1440 (по местной дате города):"]
-        full = [self.cities[i]["name"] for i in self.cities if cov.get(i, 0) >= 1435]
-        partial = [(self.cities[i]["name"], cov.get(i, 0)) for i in self.cities if cov.get(i, 0) < 1435]
+        icaos = list(self.cities)
+        if miner.kind == "min":
+            # рынок минимальной температуры есть не у всех городов -- считаем только те, у кого событие было
+            seen = miner.events_seen.get(date_str, set()) | {i for i, n in cov.items() if n}
+            icaos = [i for i in self.cities if i in seen]
+            lines.append(f"Городов с рынком min: {len(icaos)} из {len(self.cities)}"
+                         + (f" ({', '.join(self.cities[i]['name'] for i in icaos)})" if icaos else ""))
+        full = [self.cities[i]["name"] for i in icaos if cov.get(i, 0) >= 1435]
+        partial = [(self.cities[i]["name"], cov.get(i, 0)) for i in icaos if cov.get(i, 0) < 1435]
         lines.append(f"✅ Полностью: {len(full)} городов")
         partial.sort(key=lambda x: x[1])
         for name, n in partial[:10]:
             lines.append(f"⚠️ {name}: {n}")
         if len(partial) > 10:
             lines.append(f"… и ещё {len(partial) - 10} городов с пропусками")
-        stats = self.miner.stats.get(date_str, {})
+        stats = miner.stats.get(date_str, {})
         if stats:
             problems = [f"{k}: {v}" for k, v in stats.items() if k not in ("cycles", "requests", "books_missing", "fast_changes")]
             lines.append(f"Запросов CLOB: {stats.get('requests', 0)}, пропавших ордербуков: {stats.get('books_missing', 0)}, "
@@ -300,16 +349,27 @@ class FavBot:
         log_dir = os.path.join(self.config.paths.log_dir, "reports")
         os.makedirs(log_dir, exist_ok=True)
         report_dir = self.config.paths.report_dir
-        base = [sys.executable, "-m", "src.fav_minute_report", "--data", self.config.paths.data_dir,
-                "--clob-dir", self.fb.minute_miner.output_dir, "--since", str(rcfg.since),
-                "--start-hour", "0", "--lo", str(self.monitor.low), "--hi", str(self.monitor.high),
-                "--lot", str(self.fb.strategy.lot_size), "--start-balance", str(self.trading_engine.account_balance)]
+        common = [sys.executable, "-m", "src.fav_minute_report", "--data", self.config.paths.data_dir,
+                  "--since", str(rcfg.since),
+                  "--start-hour", "0", "--lo", str(self.monitor.low), "--hi", str(self.monitor.high),
+                  "--lot", str(self.fb.strategy.lot_size), "--start-balance", str(self.trading_engine.account_balance)]
+        base = common + ["--clob-dir", self.fb.minute_miner.output_dir, "--kind", "max"]
         jobs = [
             ("all", base + ["--out", os.path.join(report_dir, rcfg.all_cities_file)]),
             ("bot", base + ["--cities", ",".join(self.watched), "--only-backtest",
                             "--live-trades-dir", self.trading_engine.store.trading_dir, "--live-strategy", STRATEGY_SET,
                             "--out", os.path.join(report_dir, rcfg.bot_file)]),
         ]
+        if self.min_enabled and os.path.isdir(self.min_output_dir) and any(
+                f.endswith(".jsonl") for f in os.listdir(self.min_output_dir)):
+            base_min = common + ["--clob-dir", self.min_output_dir, "--facts-dir", self.min_actuals_dir, "--kind", "min"]
+            jobs += [
+                ("all_min", base_min + ["--out", os.path.join(report_dir, getattr(rcfg, "all_cities_file_min", None)
+                                                              or "fav_minute_report_all_min.html")]),
+                ("bot_min", base_min + ["--cities", ",".join(self.watched), "--only-backtest",
+                                        "--out", os.path.join(report_dir, getattr(rcfg, "bot_file_min", None)
+                                                              or "fav_minute_report_bot_min.html")]),
+            ]
         def run_jobs():
             for name, cmd in jobs:
                 self.logger.info(f"📊 Строю отчёт ({name}): {' '.join(cmd)}")
@@ -329,14 +389,26 @@ class FavBot:
         target = target_date.isoformat()
         self.logger.info(f"🌙 Ночной расчёт за {target}")
         self._safe("Ошибка майнера факта Polymarket", self.actuals_miner.run, target_date)
+        if self.min_enabled:
+            # факт min -- только по городам, у которых в этом месяце (до target включительно) было событие min
+            month_dates = [target_date.replace(day=d).isoformat() for d in range(1, target_date.day + 1)]
+            self._safe("Ошибка майнера факта Polymarket min", self.actuals_min.run, target_date,
+                       self.miner_min.icaos_with_events(month_dates))
         self._safe("Ошибка разрешения позиций", self.trading_engine.resolve_positions)
         self._safe("Ошибка дневной сводки торговли", self.trading_engine.send_daily_summary, target)
         self._safe("Ошибка сводки сигналов", lambda: self.telegram.send_message(self.monitor.day_summary(target)))
+        if self.min_enabled:
+            self._safe("Ошибка сводки сигналов min", lambda: self.telegram.send_message(self.monitor_min.day_summary(target)))
         self._safe("Ошибка сводки майнинга", lambda: self.telegram.send_message(self._mining_summary(target)))
+        if self.min_enabled:
+            self._safe("Ошибка сводки майнинга min",
+                       lambda: self.telegram.send_message(self._mining_summary(target, self.miner_min)))
         self._safe("Ошибка запуска отчётов", self._start_reports)
         keep = {(target_date + timedelta(days=d)).isoformat() for d in (0, 1, 2)}
-        self.miner.prune_written_keys(keep)
-        self.miner.stats = {k: v for k, v in self.miner.stats.items() if k >= target}
+        for m in (self.miner, self.miner_min):
+            if m is not None:
+                m.prune_written_keys(keep)
+                m.stats = {k: v for k, v in m.stats.items() if k >= target}
         self._last_pipeline_date = today_seattle
 
     def _log_timing(self, minute_sec, minute_cities, fast_times, fast_cities, late):
@@ -349,14 +421,18 @@ class FavBot:
         slow = fast_times and max(fast_times) > self.fast_interval_sec
         (self.logger.warning if (slow or late) else self.logger.info)(line + (" -- НЕ УСПЕВАЕМ" if (slow or late) else ""))
 
-    def _set_hot(self, hot):
-        if hot != self._hot:
-            added, removed = hot - self._hot, self._hot - hot
+    def _set_hot(self, hot, kind="max"):
+        old = self._hot if kind == "max" else self._hot_min
+        if hot != old:
+            added, removed = hot - old, old - hot
             if added:
-                self.logger.info(f"⚡ Частый мониторинг (каждые {self.fast_interval_sec:g} сек): +{', '.join(sorted(added))}")
+                self.logger.info(f"⚡ Частый мониторинг {kind} (каждые {self.fast_interval_sec:g} сек): +{', '.join(sorted(added))}")
             if removed:
-                self.logger.info(f"🐢 Снова раз в минуту: {', '.join(sorted(removed))}")
-        self._hot = hot
+                self.logger.info(f"🐢 Снова раз в минуту ({kind}): {', '.join(sorted(removed))}")
+        if kind == "max":
+            self._hot = hot
+        else:
+            self._hot_min = hot
 
     def run(self):
         fcfg = self.fb.strategy
@@ -365,6 +441,7 @@ class FavBot:
             f"покупка Yes при {fcfg.low_price_cents}–{fcfg.high_price_cents}¢, лот {fcfg.lot_size}, "
             f"торговля {'включена' if getattr(fcfg, 'auto_trading', True) else 'ВЫКЛЮЧЕНА'}, "
             f"майнинг цен: {len(self.cities)} городов, каждую минуту"
+            + (", рынки min -- у кого есть (только сигналы)" if self.min_enabled else "")
         )
         self.telegram.send_message("✅ <b>Бот Favorite запущен</b>")
         try:
@@ -376,7 +453,16 @@ class FavBot:
                     snapshots = self.miner.run_cycle()
                     self.monitor.check(snapshots)
                     self._set_hot(self.monitor.hot_cities(snapshots, self._hot))
-                    minute_sec, minute_cities = time.time() - t0, len(snapshots)
+                    minute_cities = len(snapshots)
+                    if self.min_enabled:
+                        try:
+                            snaps_min = self.miner_min.run_cycle()
+                            self.monitor_min.check(snaps_min)
+                            self._set_hot(self.monitor_min.hot_cities(snaps_min, self._hot_min), "min")
+                            minute_cities += len(snaps_min)
+                        except Exception as e:
+                            self.logger.error(f"⚠️ Ошибка минутного прохода min: {e}")
+                    minute_sec = time.time() - t0
                 except Exception as e:
                     minute_sec, minute_cities = None, 0
                     self.logger.error(f"⚠️ Ошибка основного цикла: {e}")
@@ -387,20 +473,24 @@ class FavBot:
                 # запроса не растягивало интервал; не успели к сроку -- считаем опоздание.
                 fast_times, fast_cities, late = [], 0, 0
                 next_fast = time.time() + self.fast_interval_sec
-                while self._hot and next_minute - next_fast > 1:
+                while (self._hot or self._hot_min) and next_minute - next_fast > 1:
                     wait = next_fast - time.time()
                     if wait > 0:
                         time.sleep(wait)
                     else:
                         late += 1
                     t1 = time.time()
-                    try:
-                        fast_cities = max(fast_cities, len(self._hot))
-                        snapshots = self.miner.fetch_live(self._hot, self.fast_save_change_cents)
-                        self.monitor.check(snapshots)
-                        self._set_hot(self.monitor.hot_cities(snapshots, self._hot))
-                    except Exception as e:
-                        self.logger.error(f"⚠️ Ошибка частого мониторинга: {e}")
+                    fast_cities = max(fast_cities, len(self._hot) + len(self._hot_min))
+                    for kind, miner, monitor, hot in (("max", self.miner, self.monitor, self._hot),
+                                                      ("min", self.miner_min, self.monitor_min, self._hot_min)):
+                        if not hot:
+                            continue
+                        try:
+                            snapshots = miner.fetch_live(hot, self.fast_save_change_cents)
+                            monitor.check(snapshots)
+                            self._set_hot(monitor.hot_cities(snapshots, hot), kind)
+                        except Exception as e:
+                            self.logger.error(f"⚠️ Ошибка частого мониторинга {kind}: {e}")
                     fast_times.append(time.time() - t1)
                     next_fast = max(next_fast + self.fast_interval_sec, time.time())
                 self._log_timing(minute_sec, minute_cities, fast_times, fast_cities, late)

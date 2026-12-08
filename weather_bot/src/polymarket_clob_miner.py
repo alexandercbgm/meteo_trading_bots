@@ -69,6 +69,8 @@ TEMP_LABEL_RE = re.compile(r"\d+-\d+°[CF]|\d+°[CF](?:\s+or\s+(?:below|above|hi
 
 
 class PolymarketClobMiner:
+    event_prefix = "highest"  # рынок максимальной температуры; "lowest" -- минимальной (PolymarketClobMinuteMiner kind="min")
+
     def __init__(self, config, cities, telegram, logger=None):
         self.config = config
         self.cities = cities
@@ -154,7 +156,7 @@ class PolymarketClobMiner:
         """
         slug = self.cities[icao]["slug"]
         month, day, year = now_local.strftime("%B").lower(), now_local.day, now_local.year
-        event_slug = f"highest-temperature-in-{slug}-on-{month}-{day}-{year}"
+        event_slug = f"{self.event_prefix}-temperature-in-{slug}-on-{month}-{day}-{year}"
         try:
             resp = requests.get(f"{GAMMA_BASE}/events", params={"slug": event_slug}, timeout=15)
             resp.raise_for_status()
@@ -165,7 +167,9 @@ class PolymarketClobMiner:
                 self._report_connection_down("Polymarket")
             return []
         if not events:
-            self.logger.info(f"ℹ️ [CLOB-API] Событие не найдено: {icao} ({event_slug})")
+            # рынков минимальной температуры у большинства городов нет -- не засорять лог
+            (self.logger.debug if self.event_prefix == "lowest" else self.logger.info)(
+                f"ℹ️ [CLOB-API] Событие не найдено: {icao} ({event_slug})")
             return []
 
         event = events[0]

@@ -34,7 +34,7 @@ Every minute:
    waits for the first bucket whose Yes ask reaches `low_price_cents` (73¢). If that
    ask is at most `high_price_cents` (80¢), it buys `lot_size` shares with a limit
    order at `high_price_cents` through the same `TradingEngine` as before (strategy set
-   `fav_threshold`, "Favorite" in messages); if it is already more expensive, the day
+   `fav_threshold`, "Favorite max" in messages); if it is already more expensive, the day
    is skipped. If two or more buckets share the top price inside the buying range, the
    favorite is not decided yet: the bot waits for the next minutes until one of them is
    more expensive than the others (the minute report's backtest does not model this wait).
@@ -52,12 +52,23 @@ Every minute:
    snapshot is the base, then the last written change); a price appearing or disappearing
    (`null`) is always written. After the signal (or a skipped day) the city goes back to once
    a minute.
+4. **Minimum-temperature markets** (`min_market` in `config/fav_bot.yaml`): Polymarket also
+   lists "lowest temperature" events (`lowest-temperature-in-<city>-on-<date>`) for some
+   cities. A second miner checks every city in `src/cities.py` for such an event on its
+   local date (a missing event is retried every `gamma_retry_sec`) and mines the ones that
+   exist the same way, into `data_mining/polymarket_clob_1min_min/` (fast-check changes in
+   its `changes/`). The cities found per date are kept in `events_seen.json` there. A second
+   signal monitor runs the same rules for the strategy cities that have a min market and
+   posts **"Favorite min"** messages (state in `data_mining/trading/fav_signals_min.json`).
+   Min signals are Telegram-only: the bot does not trade the min markets.
 
 Once a day, right after midnight in Seattle (`config.scheduler`, as before): Polymarket
 actuals for the finished day, resolution of open positions, the trading summary
 (`#Bet_Summary`, counted from `strategy.summary_from_date`), the signal summary
-(`#Signal_Summary`), the mining summary (`#Mining_Summary`: minutes captured per city,
-API problems) and two reports on the minute data from `reports.since` (06.12.2026), built one after
+(`#Signal_Summary` for max, `#Signal_Summary_Min` for min), the mining summary
+(`#Mining_Summary` / `#Mining_Summary_Min`: minutes captured per city, API problems; the min one
+lists only cities that had a min market), the min actuals (`#Fact_Summary_Min`, only for cities
+with a min event this month, saved to `data_mining/polymarket_gamma_min/`) and the reports on the minute data from `reports.since` (06.12.2026), built one after
 another in separate processes (`src/fav_minute_report.py`, based on the `fav75_report.py`
 study, entry at the real minute price without interpolation):
 
@@ -68,6 +79,9 @@ study, entry at the real minute price without interpolation):
   curve. Live results come from the trade journals (`trades_*.jsonl`, strategy set
   `fav_threshold`, from `reports.since`) and are scaled to 1 contract (P&L / lot) so they
   compare directly with the backtest.
+- `data_mining/reports/fav_minute_report_all_min.html` and `fav_minute_report_bot_min.html` —
+  the same two reports for the min markets (min minute prices and min actuals; no live line,
+  since min signals are not traded). They are built only once min data exists.
 
 All parameters (thresholds, lot, cities file, miner and report settings) are in
 `config/fav_bot.yaml`; it has no secrets, so it can be copied to the server as is.

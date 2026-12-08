@@ -13,6 +13,10 @@ polymarket_clob_minute_miner.py
 * run_cycle() возвращает снятые снапшоты — по ним сигналы стратегии fav_threshold проверяются на тех же
   ценах, без лишнего запроса (см. fav_bot.py).
 
+Два экземпляра (см. fav_bot.py): kind="max" — события highest-temperature-in-…, kind="min" — события
+lowest-temperature-in-… (рынок минимальной температуры есть не у всех городов: у кого события на дату нет, тот
+просто не майнится, а запрос Gamma повторяется не чаще gamma_retry_sec). Файлы — в разные папки.
+
 Формат записи тот же, что у 15-минутного майнера:
 {"date", "icao", "city", "snapshot_slot", "snapshot_timestamp", "bucket", "bid_yes", "ask_yes", "bid_no", "ask_no"}.
 """
@@ -41,14 +45,18 @@ PROBLEM_TEXT = {
 
 
 class PolymarketClobMinuteMiner(PolymarketClobMiner):
-    def __init__(self, config, cities, telegram, mcfg, logger=None):
-        # mcfg — секция minute_miner из config/fav_bot.yaml (см. fav_bot.py)
+    def __init__(self, config, cities, telegram, mcfg, logger=None, kind="max"):
+        # mcfg — секция minute_miner из config/fav_bot.yaml (см. fav_bot.py); для kind="min" output_dir -- свой
+        self.kind = kind
+        self.event_prefix = "lowest" if kind == "min" else "highest"
+        self.title = f"Майнинг цен Polymarket {kind}"
         self.output_dir_minute = mcfg.output_dir
         self.alert_cooldown_sec = int(getattr(mcfg, "alert_cooldown_sec", 1800))
         self.min_books_ratio = float(getattr(mcfg, "min_books_ratio", 0.9))
         self.gamma_retry_sec = int(getattr(mcfg, "gamma_retry_sec", 600))
+        name = "clob_minute_miner" if kind == "max" else "clob_minute_miner_min"
         logger = logger or build_logger(
-            "ClobMinuteMiner", os.path.join(config.paths.log_dir, "clob_minute_miner"), "clob_minute_miner.log"
+            "ClobMinuteMiner" if kind == "max" else "ClobMinuteMinerMin", os.path.join(config.paths.log_dir, name), f"{name}.log"
         )
         super().__init__(config, cities, telegram, logger=logger)
         self.output_dir = self.output_dir_minute  # родитель уже загрузил written_keys через переопределённый _load_existing_keys
@@ -60,6 +68,38 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
         # icao -> {(label, side, price): value} -- последнее записанное значение каждой цены города: из минутного
         # снимка, а после него -- из записанного изменения (см. _write_changes)
         self._last_values = {}
+        self._no_event_logged = None   # последний записанный в лог набор городов без события (пишем только изменения)
+        # {date: [icao, ...]} -- города, у которых событие на эту (местную) дату нашлось; для kind="min" по нему
+        # ночью майнится факт и строится сводка. Хранится в файле, чтобы пережить перезапуск.
+        self._events_path = os.path.join(self.output_dir_minute, "events_seen.json")
+        self.events_seen = self._load_events_seen()
+
+    def _load_events_seen(self):
+        try:
+            with open(self._events_path, "r", encoding="utf-8") as f:
+                return {d: set(v) for d, v in json.load(f).items()}
+        except (OSError, ValueError):
+            return {}
+
+    def _mark_event_seen(self, icao, date_str):
+        seen = self.events_seen.setdefault(date_str, set())
+        if icao in seen:
+            return
+        seen.add(icao)
+        cutoff = (datetime.now(pytz.utc).date() - timedelta(days=60)).isoformat()
+        self.events_seen = {d: v for d, v in self.events_seen.items() if d >= cutoff}
+        try:
+            os.makedirs(self.output_dir_minute, exist_ok=True)
+            tmp = self._events_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({d: sorted(v) for d, v in sorted(self.events_seen.items())}, f, ensure_ascii=False)
+            os.replace(tmp, self._events_path)
+        except OSError as e:
+            self.logger.warning(f"⚠️ Не удалось сохранить {self._events_path}: {e}")
+
+    def icaos_with_events(self, dates):
+        """Города, у которых событие нашлось хотя бы на одну из дат."""
+        return set().union(*(self.events_seen.get(d, set()) for d in dates)) if dates else set()
 
     # ------------------------------------------------------------------ #
     # Файлы
@@ -105,7 +145,7 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
     def _alert(self, problem, detail):
         """Лог — всегда; Telegram — не чаще alert_cooldown_sec на один вид проблемы."""
         self._count(problem)
-        self.logger.error(f"❌ [CLOB-1min] {PROBLEM_TEXT[problem]}: {detail}")
+        self.logger.error(f"❌ [CLOB-1min {self.kind}] {PROBLEM_TEXT[problem]}: {detail}")
         self._active_problems.add(problem)
         now = time.time()
         last = self._alert_last_ts.get(problem)
@@ -113,16 +153,16 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
             return
         self._alert_last_ts[problem] = now
         if self.telegram is not None:
-            self.telegram.send_message(f"🔴 <b>Майнинг цен Polymarket</b>: {PROBLEM_TEXT[problem]}\n{detail}")
+            self.telegram.send_message(f"🔴 <b>{self.title}</b>: {PROBLEM_TEXT[problem]}\n{detail}")
 
     def _resolve(self, problem):
         """Проблема больше не повторяется — одно сообщение, что всё снова в порядке."""
         if problem in self._active_problems:
             self._active_problems.discard(problem)
             self._alert_last_ts.pop(problem, None)
-            self.logger.info(f"✅ [CLOB-1min] Снова в порядке: {PROBLEM_TEXT[problem]}")
+            self.logger.info(f"✅ [CLOB-1min {self.kind}] Снова в порядке: {PROBLEM_TEXT[problem]}")
             if self.telegram is not None:
-                self.telegram.send_message(f"✅ <b>Майнинг цен Polymarket</b>: снова в порядке ({PROBLEM_TEXT[problem]})")
+                self.telegram.send_message(f"✅ <b>{self.title}</b>: снова в порядке ({PROBLEM_TEXT[problem]})")
 
     def _classify_http(self, exc):
         resp = getattr(exc, "response", None)
@@ -155,6 +195,7 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
         if markets:
             self._gamma_cache[key] = markets
             self._gamma_failed_at.pop(key, None)
+            self._mark_event_seen(icao, date_str)
         else:
             self._gamma_failed_at[key] = time.time()
         return markets
@@ -224,12 +265,16 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
             city_markets[icao] = markets
             if not markets:
                 no_event.append(icao)
-        if no_event and len(no_event) == len(due):
+        # Рынок минимальной температуры есть не у всех городов -- для kind="min" отсутствие событий не проблема API.
+        if self.kind == "max" and no_event and len(no_event) == len(due):
             self._alert("no_event", f"ни у одного из {len(due)} городов (например, {', '.join(no_event[:5])})")
         else:
             self._resolve("no_event")
+        no_event_set = frozenset(no_event)
+        if no_event_set != self._no_event_logged:
+            self._no_event_logged = no_event_set
             if no_event:
-                self.logger.info(f"ℹ️ [CLOB-1min] Нет события у {len(no_event)} городов: {', '.join(no_event)}")
+                self.logger.info(f"ℹ️ [CLOB-1min {self.kind}] Нет события у {len(no_event)} городов: {', '.join(sorted(no_event))}")
 
         token_ids = list(dict.fromkeys(
             t for icao, _, _, _ in due for m in city_markets[icao] for t in (m["yes_token"], m["no_token"])

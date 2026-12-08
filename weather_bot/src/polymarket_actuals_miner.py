@@ -72,10 +72,15 @@ TEMP_LABEL_RE = re.compile(r"\d+-\d+°[CF]|\d+°[CF](?:\s+or\s+(?:below|above|hi
 
 
 class PolymarketActualsMiner:
-    def __init__(self, config, cities, telegram, logger=None):
+    def __init__(self, config, cities, telegram, logger=None, kind="max", data_dir=None):
+        # kind="min" -- факт рынков минимальной температуры (lowest-temperature-in-...), в свою папку data_dir
+        # (имена файлов те же: polymarket_gamma_<YYYY>_<MM>.jsonl); сообщения в Telegram -- с пометкой min.
         self.cities = cities
         self.telegram = telegram
-        self.data_dir = config.paths.polymarket_gamma_dir
+        self.kind = kind
+        self.event_prefix = "lowest" if kind == "min" else "highest"
+        self.title_suffix = " min" if kind == "min" else ""
+        self.data_dir = data_dir or config.paths.polymarket_gamma_dir
 
         pam = config.polymarket_actuals_miner
         self.resolved_yes_price_threshold = pam.resolved_yes_price_threshold
@@ -134,12 +139,11 @@ class PolymarketActualsMiner:
         match = TEMP_LABEL_RE.search(question or "")
         return match.group(0) if match else None
 
-    @staticmethod
-    def _event_slug(slug, date_str):
+    def _event_slug(self, slug, date_str):
         y, m, d = (int(x) for x in date_str.split("-"))
         dt = date(y, m, d)
         month_name = dt.strftime("%B").lower()
-        return f"highest-temperature-in-{slug}-on-{month_name}-{dt.day}-{dt.year}"
+        return f"{self.event_prefix}-temperature-in-{slug}-on-{month_name}-{dt.day}-{dt.year}"
 
     def _resolve_bucket_from_event(self, event, icao, date_str):
         """
@@ -255,7 +259,7 @@ class PolymarketActualsMiner:
         self.logger.info(f"💾 [Gamma-API] {year}-{month:02d}: дозаписано {written} новых строк в {path}")
         return written
 
-    def mine_missing_for_month(self, year, month, up_to_date):
+    def mine_missing_for_month(self, year, month, up_to_date, icaos=None):
         """Дозаписывает недостающие даты месяца в диапазоне [1, last_day_to_mine]
         ПО ВСЕМ городам — см. ActualsMiner.mine_missing_for_month."""
         last_day = self._last_day_to_mine(year, month, up_to_date)
@@ -263,7 +267,7 @@ class PolymarketActualsMiner:
             self.logger.info(f"⏭️ [Gamma-API] {year}-{month:02d}: месяц ещё не наступил относительно {up_to_date}, пропуск")
             return 0
         wanted_dates = {f"{year}-{month:02d}-{d:02d}" for d in range(1, last_day + 1)}
-        return self._mine_dates_in_month(year, month, wanted_dates)
+        return self._mine_dates_in_month(year, month, wanted_dates, icaos)
 
     def fetch_and_store_single(self, icao, date_str):
         """
@@ -338,7 +342,7 @@ class PolymarketActualsMiner:
             return value
         return datetime.strptime(value, "%Y-%m-%d").date()
 
-    def run(self, target_date=None):
+    def run(self, target_date=None, icaos=None):
         """
         target_date — как у ActualsMiner.run: None (сегодня), ОДНА дата
         (догоняющий режим — весь месяц с 1 числа до неё), диапазон-tuple
@@ -359,10 +363,10 @@ class PolymarketActualsMiner:
             dates = [start + timedelta(days=i) for i in range((end - start).days + 1)]
             label = f"{len(dates)} дат ({dates[0].isoformat()} .. {dates[-1].isoformat()})"
             self.logger.info(f"🚀 [Gamma-API] Майнер факта Polymarket: {label}")
-            self.telegram.send_message(f"✅ <b>Майнер факта Polymarket запущен</b>\nЗа {label}")
+            self.telegram.send_message(f"✅ <b>Майнер факта Polymarket{self.title_suffix} запущен</b>\nЗа {label}")
 
             written = self.mine_missing_for_dates(dates)
-            self.telegram.send_message(f"📋 <b>Майнер факта Polymarket завершил работу</b>\nЗа {label}: {written} новых строк")
+            self.telegram.send_message(f"📋 <b>Майнер факта Polymarket{self.title_suffix} завершил работу</b>\nЗа {label}: {written} новых строк")
             if self.send_summary:
                 self.telegram.send_message(self._build_poly_actuals_daily_summary(dates[-1].isoformat()))
             return written
@@ -371,30 +375,33 @@ class PolymarketActualsMiner:
             dates = sorted({self._parse_date(v) for v in target_date})
             label = f"{len(dates)} дат ({dates[0].isoformat()} .. {dates[-1].isoformat()})" if len(dates) > 1 else dates[0].isoformat()
             self.logger.info(f"🚀 [Gamma-API] Майнер факта Polymarket: {label}")
-            self.telegram.send_message(f"✅ <b>Майнер факта Polymarket запущен</b>\nЗа {label}")
+            self.telegram.send_message(f"✅ <b>Майнер факта Polymarket{self.title_suffix} запущен</b>\nЗа {label}")
 
             written = self.mine_missing_for_dates(dates)
-            self.telegram.send_message(f"📋 <b>Майнер факта Polymarket завершил работу</b>\nЗа {label}: {written} новых строк")
+            self.telegram.send_message(f"📋 <b>Майнер факта Polymarket{self.title_suffix} завершил работу</b>\nЗа {label}: {written} новых строк")
             if self.send_summary:
                 self.telegram.send_message(self._build_poly_actuals_daily_summary(dates[-1].isoformat()))
             return written
 
         target_date = self._parse_date(target_date) if target_date is not None else datetime.now().date()
         year, month = target_date.year, target_date.month
-        self.logger.info(f"🚀 [Gamma-API] Майнер факта Polymarket: {year}-{month:02d} до {target_date.isoformat()}")
+        if icaos is not None and not icaos:
+            self.logger.info(f"⏭️ [Gamma-API{self.title_suffix}] {target_date.isoformat()}: нет городов с событием, пропуск")
+            return 0
+        self.logger.info(f"🚀 [Gamma-API{self.title_suffix}] Майнер факта Polymarket: {year}-{month:02d} до {target_date.isoformat()}")
         self.telegram.send_message(
-            f"✅ <b>Майнер факта Polymarket запущен</b>\nЗа {year}-{month:02d} до {target_date.isoformat()} включительно"
+            f"✅ <b>Майнер факта Polymarket{self.title_suffix} запущен</b>\nЗа {year}-{month:02d} до {target_date.isoformat()} включительно"
         )
 
-        written = self.mine_missing_for_month(year, month, target_date)
+        written = self.mine_missing_for_month(year, month, target_date, icaos)
         self.telegram.send_message(
-            f"📋 <b>Майнер факта Polymarket завершил работу</b>\n{year}-{month:02d}: {written} новых строк"
+            f"📋 <b>Майнер факта Polymarket{self.title_suffix} завершил работу</b>\n{year}-{month:02d}: {written} новых строк"
         )
         if self.send_summary:
-            self.telegram.send_message(self._build_poly_actuals_daily_summary(target_date.isoformat()))
+            self.telegram.send_message(self._build_poly_actuals_daily_summary(target_date.isoformat(), icaos))
         return written
 
-    def _build_poly_actuals_daily_summary(self, date_str):
+    def _build_poly_actuals_daily_summary(self, date_str, icaos=None):
         """Сводка ПО ВСЕМ городам за одну дату, одним сообщением — тот же
         принцип, что у ActualsMiner._build_actuals_daily_summary."""
         year, month, _day = (int(x) for x in date_str.split("-"))
@@ -412,8 +419,11 @@ class PolymarketActualsMiner:
                     if rec.get("date") == date_str:
                         bucket_by_icao[rec["icao"]] = rec["bucket"]
 
-        lines = [f"📋 <b>Сводка факта Polymarket</b> за {date_str} #Fact_Summary"]
+        tag = "#Fact_Summary_Min" if self.kind == "min" else "#Fact_Summary"
+        lines = [f"📋 <b>Сводка факта Polymarket{self.title_suffix}</b> за {date_str} {tag}"]
         for icao, info in self.cities.items():
+            if icaos is not None and icao not in icaos:
+                continue
             if date_str in existing.get(icao, set()) and icao in bucket_by_icao:
                 lines.append(f"{info['name']}: {bucket_by_icao[icao]}✅")
             else:

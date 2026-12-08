@@ -176,8 +176,9 @@ def load_live_trades(trades_dir, strategy_set, since, cities):
     return out
 
 
-def load_gamma_monthly(data):
-    files = [p for p in glob.glob(f"{data}/polymarket_gamma/*.jsonl")
+def load_gamma_monthly(data, facts_dir=""):
+    facts_dir = facts_dir or os.path.join(data, "polymarket_gamma")
+    files = [p for p in glob.glob(f"{facts_dir}/*.jsonl")
              if re.search(r"polymarket_gamma_\d{4}_\d{2}\.jsonl$", os.path.basename(p))]
     out = {}
     if not files:
@@ -380,7 +381,7 @@ def detect_group(piv, pivno, real, day, ic, city, win, a, events, diag, include_
 # ───────────────────────── HTML ─────────────────────────
 HTML = r"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Фаворит ≥ __THR__¢</title>
+<title>Фаворит __KIND__ ≥ __THR__¢</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1c2330;--mut:#667085;--line:#e3e6ec;--acc:#2a5db0}
 @media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1c2027;--ink:#e6e9ef;--mut:#98a1b3;--line:#2b313b;--acc:#7aa7ee}}
@@ -951,10 +952,11 @@ def build_html(events, events2, a, g1=(), g2=(), live=()):
     )
     thr_txt = str(int(a.thr)) if float(a.thr).is_integer() else str(a.thr)
     hi_txt = str(int(a.hi)) if float(a.hi).is_integer() else str(a.hi)
-    title = (f"Бот «Фаворит»: бэктест {thr_txt}–{hi_txt}¢ с 00:00" if a.only_backtest
-             else f"Фаворит дорожает до {thr_txt}¢ (минутные цены)")
+    title = (f"Бот «Фаворит {a.kind}»: бэктест {thr_txt}–{hi_txt}¢ с 00:00" if a.only_backtest
+             else f"Фаворит {a.kind} дорожает до {thr_txt}¢ (минутные цены)")
     return (HTML.replace("__PLOTLY__", plotly_tag)
             .replace("__TITLE__", title)
+            .replace("__KIND__", a.kind)
             .replace("__HI__", hi_txt)
             .replace("__THR__", thr_txt)
             .replace("__START1__", str(int(a.start_hour)))
@@ -984,12 +986,14 @@ def main():
     ap.add_argument("--since", default="", help="не раньше этой даты YYYY-MM-DD")
     ap.add_argument("--live-trades-dir", default="", help="папка журналов сделок бота (trades_*.jsonl) -- линия факта")
     ap.add_argument("--live-strategy", default="fav_threshold", help="набор стратегий TradingEngine для линии факта")
+    ap.add_argument("--facts-dir", default="", help="папка месячных файлов факта (по умолчанию <data>/polymarket_gamma)")
+    ap.add_argument("--kind", default="max", choices=["max", "min"], help="рынок: max (highest) или min (lowest) -- для заголовка")
     ap.add_argument("--trace", default="", help="печать динамики цен для ICAO:YYYY-MM-DD (отладка)")
     a = ap.parse_args()
     a.no_interp = not a.interp
     a.clob_dir = a.clob_dir or os.path.join(a.data, "polymarket_clob_1min")
 
-    win, n_gm = load_gamma_monthly(a.data)
+    win, n_gm = load_gamma_monthly(a.data, a.facts_dir)
     print(f"Итоги Polymarket (месячные файлы gamma): файлов {n_gm}, исходов {len(win)}\n")
     events, events2, diag, diag2, cov, g1, g2 = process_clob(a.data, win, a)
     print_coverage(cov, a.data)
