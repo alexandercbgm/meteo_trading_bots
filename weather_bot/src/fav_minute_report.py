@@ -785,17 +785,24 @@ const fee = () => DATA.fee || 0;
 const pnlE = e => ((e.res === 'hit' ? (100 - e.favp) : -e.favp) / 100 - fee()) * LOT;   // покупка всегда по фактическому ask
 
 /* Показатели как в старых отчётах: сделки, баланс, P&L, макс. просадка (по балансу на конец дня, от пика). */
-function btStats(items, dateOf, pnlOf, hitOf) {
+function btStats(items, dateOf, pnlOf, hitOf, cityOf) {
   const byDay = {}; items.forEach(x => { byDay[dateOf(x)] = (byDay[dateOf(x)] || 0) + pnlOf(x); });
   let bal = SB, peak = SB, dd = 0, ddPct = 0;
   Object.keys(byDay).sort().forEach(d => {
     bal += byDay[d]; if (bal > peak) peak = bal;
     if (peak - bal > dd) { dd = peak - bal; ddPct = peak ? dd / peak * 100 : 0; }
   });
-  const sorted = [...items].sort((a, b) => dateOf(a).localeCompare(dateOf(b)));
-  let streak = 0, maxStreak = 0; sorted.forEach(x => { if (hitOf(x)) streak = 0; else maxStreak = Math.max(maxStreak, ++streak); });
+  // Макс. серия промахов -- внутри одного города (по датам); в общей строке -- самая длинная из городов, с названием
+  const byCity = {}; items.forEach(x => (byCity[cityOf ? cityOf(x) : ''] ||= []).push(x));
+  let maxStreak = 0, streakCities = [];
+  Object.entries(byCity).forEach(([c, arr]) => {
+    let streak = 0, best = 0;
+    [...arr].sort((a, b) => dateOf(a).localeCompare(dateOf(b))).forEach(x => { if (hitOf(x)) streak = 0; else best = Math.max(best, ++streak); });
+    if (best > maxStreak) { maxStreak = best; streakCities = [c]; } else if (best && best === maxStreak) streakCities.push(c);
+  });
+  if (Object.keys(byCity).length < 2) streakCities = [];
   const wins = items.filter(hitOf).length;
-  return {n: items.length, wins, bal, pnl: bal - SB, pct: (bal - SB) / SB * 100, dd, ddPct, maxStreak};
+  return {n: items.length, wins, bal, pnl: bal - SB, pct: (bal - SB) / SB * 100, dd, ddPct, maxStreak, streakCities: streakCities.sort()};
 }
 function statsRow(label, st, full) {
   if (!st.n) return `<div class="row"><span class="lbl">${label}:</span><span class="note">нет сделок</span></div>`;
@@ -805,10 +812,12 @@ function statsRow(label, st, full) {
     `<span>Баланс: <b>$${st.bal.toFixed(2)}</b></span>` +
     `<span>P&amp;L: <b class="${c}">${money(st.pnl)} (${sign}${st.pct.toFixed(1)}%)</b></span>` +
     (full ? `<span>Макс. просадка: <b>$${st.dd.toFixed(2)} (${st.ddPct.toFixed(1)}%)</b></span>` +
-            `<span>Макс. серия промахов: <b>${st.maxStreak}</b></span>` : '') + `</div>`;
+            `<span>Макс. серия промахов: <b>${st.maxStreak}</b>` +
+            (st.streakCities.length ? ` (${st.streakCities.slice(0, 3).join(', ')}${st.streakCities.length > 3 ? ` и ещё ${st.streakCities.length - 3}` : ''})` : '') +
+            `</span>` : '') + `</div>`;
 }
-const btS = evs => btStats(evs, e => e.d, pnlE, e => e.res === 'hit');
-const liveS = live => btStats(live, t => t.d, liveC, t => t.hit);
+const btS = evs => btStats(evs, e => e.d, pnlE, e => e.res === 'hit', e => e.city);
+const liveS = live => btStats(live, t => t.d, liveC, t => t.hit, t => t.c);
 const inRng = (e, r) => e.favp !== null && e.favp >= r.lo && e.favp <= r.hi;     // дешевле От / дороже До — не покупаем
 const r2 = x => Math.round(x * 100) / 100;
 const money = x => (x >= 0 ? '+' : '−') + '$' + Math.abs(x).toFixed(2);
@@ -919,7 +928,7 @@ function drawCurve(ids, c, pnl, ok, label) {
   document.getElementById(ids.note).textContent = `Выигрышей ${wins} из ${arr.length} (${Math.round(100 * wins / arr.length)}%), макс. просадка от пика ${money(-dd)}. Кривая — накопленный результат по датам событий; зелёные точки — выигрыши, красные — проигрыши.` +
     (ids.live ? (live.length ? ` Оранжевая линия — факт: ${live.length} реальных сделок бота, ${money(lv.cum)} на ${CT}.` : ' Реальных сделок бота по городу за период пока нет.') : '');
   const stEl = document.getElementById(ids.stats);
-  if (stEl) stEl.innerHTML = statsRow('Бэктест', btStats(arr, e => e.d, pnl, e => e.res === 'hit'), true) + (live.length ? statsRow('Факт', liveS(live), true) : '');
+  if (stEl) stEl.innerHTML = statsRow('Бэктест', btStats(arr, e => e.d, pnl, e => e.res === 'hit', e => e.city), true) + (live.length ? statsRow('Факт', liveS(live), true) : '');
   panel.hidden = false;
   const liveTr = live.length ? [{type: 'scatter', mode: 'lines+markers', name: 'Факт', x: lv.xs, y: lv.ys, line: {shape: 'hv', width: 2, color: LIVE_COLOR},
     marker: {size: 6}, hoverinfo: 'text', text: [`старт`].concat(live.map(t => `${t.d} · факт: ${t.b} по ${t.p}¢, лот ${t.lot}<br>${t.hit ? 'выигрыш' : 'проигрыш'} ${money(t.pnl)} (${money(liveC(t))} на ${CT})`))}] : [];
