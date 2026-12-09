@@ -79,7 +79,7 @@ class PolymarketActualsMiner:
         self.telegram = telegram
         self.kind = kind
         self.event_prefix = "lowest" if kind == "min" else "highest"
-        self.title_suffix = " min" if kind == "min" else ""
+        self.title_suffix = f" {kind}"
         self.data_dir = data_dir or config.paths.polymarket_gamma_dir
 
         pam = config.polymarket_actuals_miner
