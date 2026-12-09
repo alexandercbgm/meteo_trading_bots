@@ -74,6 +74,10 @@ study, entry at the real minute price without interpolation; the fast-check pric
 `changes/` are merged in, so the backtest sees the same 5-second prices the bot saw and
 enters at the same moment and price; `--no-changes` turns this off):
 
+Both reports have a backtest section per start hour (`reports.bt_hours`, default 0, 6 and 12
+local time), each with its own filters, portfolio curve, stats and city curves; the bot's real
+trades are shown in the 0:00 section.
+
 - `data_mining/reports/fav_minute_report_all_max.html` — all cities, all charts;
 - `data_mining/reports/fav_minute_report_bot_max.html` — the bot's cities, backtest only
   (buy by ask from 00:00 within the bot's range), with the bot's real trades on top: a total

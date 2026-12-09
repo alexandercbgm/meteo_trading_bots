@@ -258,10 +258,11 @@ def process_clob(data, win, a):
     only = set(a.cities.split(",")) if a.cities else None
     start1 = int(a.start_hour * 60)
     start2 = int(a.start_hour2 * 60)
-    start_min = min(start1, start2)
+    bt_starts = [int(h * 60) for h in a.bt_hours]
+    start_min = min([start1, start2] + bt_starts)
     cov = dict(files=len(files), rows=0, dates=set(), icaos=set(), offs=set(), per_date={}, per_group=[])
     events, events2 = [], []
-    g1, g2 = [], []  # записи для бэктестов (графики 5–6)
+    bts = {h: [] for h in bt_starts}  # записи для бэктестов (графики 5, 6, ...) по минуте старта
     diag = dict(groups=0, no_cross=0, at_start_skipped=0, unresolved=0, win_not_in_event=0)
     diag2 = dict(groups=0, no_cross=0, at_start_skipped=0, unresolved=0, win_not_in_event=0)
     for path in files:
@@ -320,14 +321,20 @@ def process_clob(data, win, a):
         for (day, ic), g in df.groupby(["date", "icao"]):
             city = g["city"].dropna().iloc[0] if g["city"].notna().any() else ic
             piv, pivno, real = minute_pivots(g, not a.no_interp)
-            for start, evs, dg, inc, tr, grp in ((start1, events, diag, a.include_at_start, True, g1),
-                                                 (start2, events2, diag2, True, False, g2)):
+            for start, evs, dg, inc, tr in ((start1, events, diag, a.include_at_start, True),
+                                            (start2, events2, diag2, True, False)):
                 cut = piv.index >= start
-                detect_group(piv[cut], pivno[cut], real[cut], day, ic, city, win, a, evs, dg, inc, tr, grp)
+                detect_group(piv[cut], pivno[cut], real[cut], day, ic, city, win, a, evs, dg, inc, tr, None)
+            for start, grp in bts.items():
+                cut = piv.index >= start
+                labs, rs, recs = group_records(piv[cut], real[cut], win, day, ic)
+                if recs:
+                    grp.append(dict(d=day, c=str(city), l=labs, s=rs, r=recs))
         del df
     for ev in (events, events2):
         ev.sort(key=lambda e: (e["d"], e["city"]))
-    return events, events2, diag, diag2, cov, g1, g2
+    bt_list = [dict(h=int(st // 60) if st % 60 == 0 else st / 60, r=bts[st]) for st in bt_starts]
+    return events, events2, diag, diag2, cov, bt_list
 
 
 def merge_changes(rows, path, a, start_min, only):
@@ -533,55 +540,7 @@ __PLOTLY__
   <p class="note" id="note4"></p>
 </div>
 
-<div class="card">
-  <h2>5. Доходность простого бэктеста по городам при входе с __START1__:00</h2>
-  <div class="ctl">
-    <label>Период: <select id="p5" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
-    <span class="rng"><span class="note">Покупаем по ask:</span>
-      <label>От <input type="number" id="lo5" min="0" max="100" step="1" value="__THR__"></label>
-      <label>До <input type="number" id="hi5" min="0" max="100" step="1" value="__HI__"></label>
-      <span class="note">¢</span></span>
-    <label title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
-      <input type="checkbox" id="st5" checked> входить на старте (__START1__:00), если уже ≥ От</label>
-  </div>
-  <p class="note" id="hint5">Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой достигшая цены От (любое значение, в том числе ниже __THR__): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к __START1__:00 корзина уже стоит ≥ От, входим по первой доступной цене в __START1__:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — над графиком откроется кривая бэктеста по этому городу.</p>
-  <div id="bt" hidden style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 10px">
-    <div class="ctl" style="justify-content:space-between;margin:0"><b id="bttitle"></b><button id="btclose" title="Закрыть">✕</button></div>
-    <div id="c5b" class="plot" style="height:300px"></div>
-    <div id="btstats" class="stats"></div>
-    <p class="note" id="btnote"></p>
-  </div>
-  <div id="pst5" class="stats"></div>
-  <div id="c5p" class="plot" style="height:320px"></div>
-  <p class="note" id="note5p"></p>
-  <div id="c5" class="plot" style="height:480px"></div>
-  <p class="note" id="note5"></p>
-</div>
-
-<div class="card" data-full>
-  <h2>6. Доходность простого бэктеста по городам при входе с __START2__:00</h2>
-  <div class="ctl">
-    <label>Период: <select id="p6" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
-    <span class="rng"><span class="note">Покупаем по ask:</span>
-      <label>От <input type="number" id="lo6" min="0" max="100" step="1" value="__THR__"></label>
-      <label>До <input type="number" id="hi6" min="0" max="100" step="1" value="__HI__"></label>
-      <span class="note">¢</span></span>
-    <label title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
-      <input type="checkbox" id="st6" checked> входить на старте (__START2__:00), если уже ≥ От</label>
-  </div>
-  <p class="note" id="hint6">Те же правила покупки (ask в диапазоне От…До), что в графике 5, но фаворит — корзина, первой достигшая цены От начиная с __START2__:00 (галочка «входить на старте» работает так же, как в графике 5: если к __START2__:00 она уже ≥ От, либо входим по первой доступной цене в __START2__:00, либо, если галочка снята, такой день не покупаем). Нажмите на столбец города — над графиком откроется кривая бэктеста.</p>
-  <div id="bt2" hidden style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 10px">
-    <div class="ctl" style="justify-content:space-between;margin:0"><b id="bttitle2"></b><button id="btclose2" title="Закрыть">✕</button></div>
-    <div id="c6b" class="plot" style="height:300px"></div>
-    <div id="btstats2" class="stats"></div>
-    <p class="note" id="btnote2"></p>
-  </div>
-  <div id="pst6" class="stats"></div>
-  <div id="c6p" class="plot" style="height:320px"></div>
-  <p class="note" id="note6p"></p>
-  <div id="c6" class="plot" style="height:480px"></div>
-  <p class="note" id="note6"></p>
-</div>
+<div id="btcards"></div>
 </main>
 
 <script>
@@ -590,7 +549,38 @@ let E = DATA.events;
 let E2 = DATA.events2 || [];
 const CITIES = [...new Set([...E, ...(DATA.alt ? DATA.alt.events : [])].map(e => e.city))].sort((a, b) => a.localeCompare(b));
 const sel = new Set(CITIES);
-const state = {p1: '30', p2: '30', p3: '30', p4: '30', p5: '30', p6: '30', B5: [], B6: [], st5: true, st6: true, rng5: {lo: DATA.thr, hi: DATA.hi}, rng6: {lo: DATA.thr, hi: DATA.hi}, date: null, btCity: null, btCity2: null};
+const state = {p1: '30', p2: '30', p3: '30', p4: '30', date: null};
+// Разделы бэктеста: по одному на час старта (DATA.bts), номера графиков 5, 6, 7, ...; у каждого свои фильтры.
+const BT = (DATA.bts || []).map((b, i) => ({k: 5 + i, i, h: b.h, p: '30', B: [], skipped: [], st: true,
+  rng: {lo: DATA.thr, hi: DATA.hi}, city: null}));
+const BT_HTML = s => `
+<div class="card">
+  <h2>${s.k}. Доходность простого бэктеста по городам при входе с ${s.h}:00</h2>
+  <div class="ctl">
+    <label>Период: <select id="p${s.k}" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
+    <span class="rng"><span class="note">Покупаем по ask:</span>
+      <label>От <input type="number" id="lo${s.k}" min="0" max="100" step="1" value="${DATA.thr}"></label>
+      <label>До <input type="number" id="hi${s.k}" min="0" max="100" step="1" value="${DATA.hi}"></label>
+      <span class="note">¢</span></span>
+    <label title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
+      <input type="checkbox" id="st${s.k}" checked> входить на старте (${s.h}:00), если уже ≥ От</label>
+  </div>
+  <p class="note">Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой начиная с ${s.h}:00 достигшая цены От (любое значение): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к ${s.h}:00 корзина уже стоит ≥ От, входим по первой доступной цене в ${s.h}:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — над графиком откроется кривая бэктеста по этому городу.</p>
+  <div id="bt${s.k}" hidden style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 10px">
+    <div class="ctl" style="justify-content:space-between;margin:0"><b id="bttitle${s.k}"></b><button id="btclose${s.k}" title="Закрыть">✕</button></div>
+    <div id="c${s.k}b" class="plot" style="height:300px"></div>
+    <div id="btstats${s.k}" class="stats"></div>
+    <p class="note" id="btnote${s.k}"></p>
+  </div>
+  <div id="pst${s.k}" class="stats"></div>
+  <div id="c${s.k}p" class="plot" style="height:320px"></div>
+  <p class="note" id="note${s.k}p"></p>
+  <div id="c${s.k}" class="plot" style="height:480px"></div>
+  <p class="note" id="note${s.k}"></p>
+</div>`;
+document.getElementById('btcards').innerHTML = BT.map(BT_HTML).join('');
+// линия факта (реальные сделки бота) -- в разделе, где час старта совпадает с часом бота (--start-hour)
+const btLive = s => s.h === DATA.startHour && (DATA.onlyBacktest || LIVE.length > 0);
 const cfg = {displaylogo: false, responsive: true};
 const dayNum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
 let MAXD = DATA.events.length ? dayNum(DATA.maxDate) : 0;
@@ -934,32 +924,23 @@ function drawCurve(ids, c, pnl, ok, label) {
       xaxis: {type: 'date', gridcolor: css('--line')}, yaxis: {title: 'Накоплено, $', gridcolor: css('--line'), zerolinecolor: css('--mut')}}), cfg);
   return true;
 }
-function renderBt() {   // кривая графика 5
-  if (!drawCurve({panel: 'bt', title: 'bttitle', note: 'btnote', stats: 'btstats', plot: 'c5b', name: `Бэктест с ${DATA.startHour}:00`, src: state.B5, p: state.p5, live: LIVE.length > 0},
-    state.btCity, pnlE, e => e.res !== null && inRng(e, state.rng5), favLabel)) state.btCity = null;
+function renderBtCurve(s) {   // кривая города в разделе бэктеста s
+  if (!drawCurve({panel: `bt${s.k}`, title: `bttitle${s.k}`, note: `btnote${s.k}`, stats: `btstats${s.k}`, plot: `c${s.k}b`,
+    name: `Бэктест с ${s.h}:00`, src: s.B, p: s.p, live: btLive(s)},
+    s.city, pnlE, e => e.res !== null && inRng(e, s.rng), favLabel)) s.city = null;
 }
-function renderBt2() {  // кривая графика 6
-  if (!drawCurve({panel: 'bt2', title: 'bttitle2', note: 'btnote2', stats: 'btstats2', plot: 'c6b', name: `Бэктест с ${DATA.startHour2}:00`, src: state.B6, p: state.p6},
-    state.btCity2, pnlE, e => e.res !== null && inRng(e, state.rng6), favLabel)) state.btCity2 = null;
-}
-function chart5() {
-  const B = btBuild(DATA.bt1 || [], state.rng5.lo, state.st5);
-  state.B5 = B.evs;
-  backtestBars({src: B.evs, skipped: B.skipped, p: state.p5, r: state.rng5, plot: 'c5', note: 'note5', hour: DATA.startHour, allowStart: state.st5, live: DATA.onlyBacktest || LIVE.length > 0,
-    onClick: c => { state.btCity = c; renderBt(); }, after: renderBt});
-}
-function chart6() {
-  const B = btBuild(DATA.bt2 || [], state.rng6.lo, state.st6);
-  state.B6 = B.evs;
-  backtestBars({src: B.evs, skipped: B.skipped, p: state.p6, r: state.rng6, plot: 'c6', note: 'note6', hour: DATA.startHour2, allowStart: state.st6,
-    onClick: c => { state.btCity2 = c; renderBt2(); }, after: renderBt2});
+function chartBt(s) {
+  const B = btBuild(DATA.bts[s.i].r || [], s.rng.lo, s.st);
+  s.B = B.evs;
+  backtestBars({src: B.evs, skipped: B.skipped, p: s.p, r: s.rng, plot: `c${s.k}`, note: `note${s.k}`, hour: s.h, allowStart: s.st, live: btLive(s),
+    onClick: c => { s.city = c; renderBtCurve(s); }, after: () => renderBtCurve(s)});
 }
 
 /* ───── управление ───── */
 function renderAll() {
   document.getElementById('cnt').textContent = `выбрано ${sel.size} из ${CITIES.length}`;
-  if (DATA.onlyBacktest) { chart5(); return; }
-  chart1(); chart2(); chart3(); chart4(); chart5(); chart6();
+  if (!DATA.onlyBacktest) { chart1(); chart2(); chart3(); chart4(); }
+  BT.forEach(chartBt);
 }
 const cbox = document.getElementById('cities');
 const cntAll = {}; E.forEach(e => cntAll[e.city] = (cntAll[e.city] || 0) + 1);
@@ -975,34 +956,39 @@ const setAll = v => { sel.clear(); if (v) CITIES.forEach(c => sel.add(c)); cbox.
 document.getElementById('all').onclick = () => setAll(true);
 document.getElementById('none').onclick = () => setAll(false);
 // Месяцы между «30 дней» и «6 месяцев» -- до 6 последних календарных месяцев, по которым есть данные
-const MONTHS = [...new Set([...E, ...E2, ...(DATA.bt1 || []), ...(DATA.bt2 || []), ...LIVE].map(x => String(x.d).slice(0, 7))
+const MONTHS = [...new Set([...E, ...E2, ...(DATA.bts || []).flatMap(b => b.r), ...LIVE].map(x => String(x.d).slice(0, 7))
   .filter(m => /^\d{4}-\d{2}$/.test(m)))].sort().slice(-6);
-['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].forEach(n => {
-  const el = document.getElementById(n);
-  if (!el) return;
+const addMonths = el => {
   let after = el.querySelector('option[value="30"]');
   MONTHS.forEach(m => { const o = new Option(m, m); after.after(o); after = o; });
+};
+['p1', 'p2', 'p3', 'p4'].forEach(n => {
+  const el = document.getElementById(n);
+  if (!el) return;
+  addMonths(el);
   el.onchange = () => { state[n] = el.value; el.blur(); renderAll(); };
 });
-[['st5', 'st5'], ['st6', 'st6']].forEach(([id, k]) => {
-  const el = document.getElementById(id);
-  el.onchange = () => { state[k] = el.checked; renderAll(); };
-});
-[['lo5', 'rng5', 'lo'], ['hi5', 'rng5', 'hi'], ['lo6', 'rng6', 'lo'], ['hi6', 'rng6', 'hi']].forEach(([id, k, f]) => {
-  const el = document.getElementById(id);
-  el.onchange = () => {
-    let v = parseFloat(el.value);
-    if (isNaN(v)) v = state[k][f];
-    v = Math.min(100, Math.max(0, f === 'lo' ? Math.round(v) : v));   // «От» — целые центы
-    el.value = v; state[k][f] = v; renderAll();
-  };
+BT.forEach(s => {
+  const per = document.getElementById(`p${s.k}`);
+  addMonths(per);
+  per.onchange = () => { s.p = per.value; per.blur(); chartBt(s); };
+  const st = document.getElementById(`st${s.k}`);
+  st.onchange = () => { s.st = st.checked; chartBt(s); };
+  [['lo', 'lo'], ['hi', 'hi']].forEach(([pre, f]) => {
+    const el = document.getElementById(`${pre}${s.k}`);
+    el.onchange = () => {
+      let v = parseFloat(el.value);
+      if (isNaN(v)) v = s.rng[f];
+      v = Math.min(100, Math.max(0, f === 'lo' ? Math.round(v) : v));   // «От» — целые центы
+      el.value = v; s.rng[f] = v; chartBt(s);
+    };
+  });
+  document.getElementById(`btclose${s.k}`).onclick = () => { s.city = null; document.getElementById(`bt${s.k}`).hidden = true; };
 });
 const stepDate = k => {
   const o = [...document.getElementById('dsel').options].map(x => x.value), i = o.indexOf(state.date) + k;
   if (i >= 0 && i < o.length) { state.date = o[i]; chart1(); }
 };
-document.getElementById('btclose').onclick = () => { state.btCity = null; document.getElementById('bt').hidden = true; };
-document.getElementById('btclose2').onclick = () => { state.btCity2 = null; document.getElementById('bt2').hidden = true; };
 document.getElementById('prev').onclick = () => stepDate(-1);
 document.getElementById('next').onclick = () => stepDate(1);
 document.getElementById('dsel').onchange = e => { state.date = e.target.value; chart1(); };
@@ -1020,8 +1006,8 @@ if (DATA.alt) {
   const box = document.getElementById('interpBox'), cb = document.getElementById('interpCb');
   box.hidden = false; cb.checked = !!DATA.interp;
   cb.onchange = () => {
-    const cur = {events: E, events2: E2, bt1: DATA.bt1, bt2: DATA.bt2, interp: DATA.interp, maxDate: DATA.maxDate}, a = DATA.alt;
-    E = a.events; E2 = a.events2 || []; DATA.events = E; DATA.events2 = E2; DATA.bt1 = a.bt1; DATA.bt2 = a.bt2;
+    const cur = {events: E, events2: E2, bts: DATA.bts, interp: DATA.interp, maxDate: DATA.maxDate}, a = DATA.alt;
+    E = a.events; E2 = a.events2 || []; DATA.events = E; DATA.events2 = E2; DATA.bts = a.bts;
     DATA.interp = a.interp; DATA.maxDate = a.maxDate; DATA.alt = cur;
     MAXD = E.length ? dayNum(DATA.maxDate) : 0;
     setSummary(); renderAll();
@@ -1032,7 +1018,7 @@ renderAll();
 """
 
 
-def build_html(events, events2, a, g1=(), g2=(), live=(), alt=None):
+def build_html(events, events2, a, bt_list=(), live=(), alt=None):
     try:
         from plotly.offline import get_plotlyjs
         plotly_tag = "<script>" + get_plotlyjs() + "</script>"
@@ -1046,8 +1032,7 @@ def build_html(events, events2, a, g1=(), g2=(), live=(), alt=None):
         startHour=int(a.start_hour),
         fee=a.fee,
         startHour2=int(a.start_hour2),
-        bt1=list(g1),
-        bt2=list(g2),
+        bts=list(bt_list),
         includeAtStart=bool(a.include_at_start),
         interp=not a.no_interp,
         hi=a.hi,
@@ -1088,6 +1073,8 @@ def main():
     ap.add_argument("--fee", type=float, default=0.012, help="комиссия бэктеста, USD на контракт")
     ap.add_argument("--lot", type=float, default=1.0, help="контрактов на сделку в бэктесте (бот передаёт свой лот)")
     ap.add_argument("--start-balance", type=float, default=100.0, help="стартовый баланс для баланса и просадки, $")
+    ap.add_argument("--bt-hours", default="",
+                    help="часы старта бэктестов через запятую -- по разделу на каждый (по умолчанию --start-hour и --start-hour2)")
     ap.add_argument("--start-hour2", type=float, default=12.0, help="второй час старта для графика 6 (бэктест «с полудня»)")
     ap.add_argument("--interp", action="store_true",
                     help="интерполировать пропущенные минуты (по умолчанию нет: вход только по реальной цене)")
@@ -1104,18 +1091,19 @@ def main():
     ap.add_argument("--trace", default="", help="печать динамики цен для ICAO:YYYY-MM-DD (отладка)")
     a = ap.parse_args()
     a.no_interp = not a.interp
+    a.bt_hours = [float(x) for x in a.bt_hours.split(",") if x.strip()] if a.bt_hours else [a.start_hour, a.start_hour2]
     a.clob_dir = a.clob_dir or os.path.join(a.data, "polymarket_clob_1min")
 
     win, n_gm = load_gamma_monthly(a.data, a.facts_dir)
     print(f"Итоги Polymarket (месячные файлы gamma): файлов {n_gm}, исходов {len(win)}\n")
-    events, events2, diag, diag2, cov, g1, g2 = process_clob(a.data, win, a)
+    events, events2, diag, diag2, cov, bt_list = process_clob(a.data, win, a)
     alt = None
     if a.interp_toggle:  # второй проход с противоположной интерполяцией -- для переключателя в отчёте
         import copy
         b = copy.copy(a)
         b.no_interp = not a.no_interp
-        ev_b, ev2_b, _, _, _, g1_b, g2_b = process_clob(a.data, win, b)
-        alt = dict(events=ev_b, events2=ev2_b, bt1=list(g1_b), bt2=list(g2_b), interp=not b.no_interp,
+        ev_b, ev2_b, _, _, _, bt_b = process_clob(a.data, win, b)
+        alt = dict(events=ev_b, events2=ev2_b, bts=bt_b, interp=not b.no_interp,
                    maxDate=max((e["d"] for e in ev_b + ev2_b), default=""))
         print(f"(переключатель интерполяции: второй вариант посчитан, событий {len(ev_b)})")
     print_coverage(cov, a.data)
@@ -1149,7 +1137,7 @@ def main():
                                 set(a.cities.split(",")) if a.cities else None) if a.live_trades_dir else []
         if a.live_trades_dir:
             print(f"Реальных сделок ({a.live_strategy}) для линии факта: {len(live)}")
-        f.write(build_html(events, events2, a, g1, g2, live, alt))
+        f.write(build_html(events, events2, a, bt_list, live, alt))
     print(f"\nОтчёт: {out}")
 
 
