@@ -90,12 +90,14 @@ prices (`data_mining/polymarket_clob/`), with all the improvements above:
 
 ```
 python -m src.fav_minute_report --clob-dir data_mining/polymarket_clob --start-hour 6 --start-hour2 12 \
-  --lo 75 --hi 100 --no-changes --title "Фаворит дорожает до 75¢ (15-минутные цены)" \
+  --lo 75 --hi 100 --no-changes --interp-toggle --title "Фаворит дорожает до 75¢ (15-минутные цены)" \
   --out data_mining/reports/fav75_report.html
 ```
 
 Prices are not interpolated between the 15-minute snapshots by default (interpolation looks
-ahead to the next snapshot); add `--interp` to get the old behaviour.
+ahead to the next snapshot); `--interp-toggle` computes both variants and adds an
+"interpolation" checkbox to the report (the file gets almost twice as big), `--interp` makes
+the interpolated variant the default.
 
 All parameters (thresholds, lot, cities file, miner and report settings) are in
 `config/fav_bot.yaml`; it has no secrets, so it can be copied to the server as is.

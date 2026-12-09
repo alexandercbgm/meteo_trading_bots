@@ -488,6 +488,7 @@ __PLOTLY__
 </head><body><main>
 <h1>__TITLE__</h1>
 <p class="sub" id="summary"></p>
+<label id="interpBox" hidden title="Цены между замерами линейно интерполируются по минутам. Интерполяция заглядывает в следующий замер, поэтому бэктест с ней оптимистичнее реального."><input type="checkbox" id="interpCb"> интерполяция цен между замерами</label>
 
 <div class="card">
   <h2>Города</h2>
@@ -585,14 +586,14 @@ __PLOTLY__
 
 <script>
 const DATA = __DATA__;
-const E = DATA.events;
-const E2 = DATA.events2 || [];
-const CITIES = [...new Set(E.map(e => e.city))].sort((a, b) => a.localeCompare(b));
+let E = DATA.events;
+let E2 = DATA.events2 || [];
+const CITIES = [...new Set([...E, ...(DATA.alt ? DATA.alt.events : [])].map(e => e.city))].sort((a, b) => a.localeCompare(b));
 const sel = new Set(CITIES);
 const state = {p1: '30', p2: '30', p3: '30', p4: '30', p5: '30', p6: '30', B5: [], B6: [], st5: true, st6: true, rng5: {lo: DATA.thr, hi: DATA.hi}, rng6: {lo: DATA.thr, hi: DATA.hi}, date: null, btCity: null, btCity2: null};
 const cfg = {displaylogo: false, responsive: true};
 const dayNum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
-const MAXD = DATA.events.length ? dayNum(DATA.maxDate) : 0;
+let MAXD = DATA.events.length ? dayNum(DATA.maxDate) : 0;
 // период: '30' -- последние 30 дней, 'YYYY-MM' -- календарный месяц, '180' -- последние 6 месяцев, 'date' -- всё
 const inP = (e, p) => p === '30' ? dayNum(e.d) > MAXD - 30 : p === '180' ? dayNum(e.d) > MAXD - 183
   : /^\d{4}-\d{2}$/.test(p) ? e.d.startsWith(p) : true;
@@ -967,7 +968,7 @@ CITIES.forEach(c => {
   const i = document.createElement('input'); i.type = 'checkbox'; i.checked = true;
   i.onchange = () => { i.checked ? sel.add(c) : sel.delete(c); renderAll(); };
   l.append(i, ' ' + c + ' ');
-  const s = document.createElement('small'); s.textContent = cntAll[c]; l.append(s);
+  const s = document.createElement('small'); s.textContent = cntAll[c] || 0; l.append(s);
   cbox.append(l);
 });
 const setAll = v => { sel.clear(); if (v) CITIES.forEach(c => sel.add(c)); cbox.querySelectorAll('input').forEach(i => i.checked = v); renderAll(); };
@@ -1010,15 +1011,28 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') stepDate(-1); else if (e.key === 'ArrowRight') stepDate(1);
 });
 if (DATA.onlyBacktest) document.querySelectorAll('[data-full]').forEach(el => el.remove());
-document.getElementById('summary').textContent = E.length
+const setSummary = () => { document.getElementById('summary').textContent = E.length
   ? `События: ${E.length}, города: ${CITIES.length}, даты: ${E[0].d} … ${DATA.maxDate}. Фаворит = корзина, которая первой за день достигла ${DATA.thr}¢ (слоты с ${DATA.startHour}:00 по местному времени). Цены — ask из CLOB${DATA.interp ? ', между замерами линейно интерполированы по минутам (момент входа может быть интерполированным).' : ' (без интерполяции).'}`
-  : 'Событий не найдено.';
+  : 'Событий не найдено.'; };
+setSummary();
+// Переключатель интерполяции: в отчёте посчитаны оба варианта (--interp-toggle), меняем местами текущий и запасной
+if (DATA.alt) {
+  const box = document.getElementById('interpBox'), cb = document.getElementById('interpCb');
+  box.hidden = false; cb.checked = !!DATA.interp;
+  cb.onchange = () => {
+    const cur = {events: E, events2: E2, bt1: DATA.bt1, bt2: DATA.bt2, interp: DATA.interp, maxDate: DATA.maxDate}, a = DATA.alt;
+    E = a.events; E2 = a.events2 || []; DATA.events = E; DATA.events2 = E2; DATA.bt1 = a.bt1; DATA.bt2 = a.bt2;
+    DATA.interp = a.interp; DATA.maxDate = a.maxDate; DATA.alt = cur;
+    MAXD = E.length ? dayNum(DATA.maxDate) : 0;
+    setSummary(); renderAll();
+  };
+}
 renderAll();
 </script></body></html>
 """
 
 
-def build_html(events, events2, a, g1=(), g2=(), live=()):
+def build_html(events, events2, a, g1=(), g2=(), live=(), alt=None):
     try:
         from plotly.offline import get_plotlyjs
         plotly_tag = "<script>" + get_plotlyjs() + "</script>"
@@ -1041,6 +1055,7 @@ def build_html(events, events2, a, g1=(), g2=(), live=()):
         startBalance=a.start_balance,
         onlyBacktest=bool(a.only_backtest),
         live=list(live),
+        alt=alt,
     )
     thr_txt = str(int(a.thr)) if float(a.thr).is_integer() else str(a.thr)
     hi_txt = str(int(a.hi)) if float(a.hi).is_integer() else str(a.hi)
@@ -1082,6 +1097,8 @@ def main():
     ap.add_argument("--no-changes", dest="changes", action="store_false",
                     help="не учитывать цены частых проверок бота (<clob-dir>/changes/), только минутные снимки")
     ap.add_argument("--facts-dir", default="", help="папка месячных файлов факта (по умолчанию <data>/polymarket_gamma)")
+    ap.add_argument("--interp-toggle", action="store_true",
+                    help="посчитать и с интерполяцией, и без -- в отчёте переключатель (файл почти вдвое больше)")
     ap.add_argument("--title", default="", help="свой заголовок отчёта (например, для 15-минутных данных fav75)")
     ap.add_argument("--kind", default="max", choices=["max", "min"], help="рынок: max (highest) или min (lowest) -- для заголовка")
     ap.add_argument("--trace", default="", help="печать динамики цен для ICAO:YYYY-MM-DD (отладка)")
@@ -1092,6 +1109,15 @@ def main():
     win, n_gm = load_gamma_monthly(a.data, a.facts_dir)
     print(f"Итоги Polymarket (месячные файлы gamma): файлов {n_gm}, исходов {len(win)}\n")
     events, events2, diag, diag2, cov, g1, g2 = process_clob(a.data, win, a)
+    alt = None
+    if a.interp_toggle:  # второй проход с противоположной интерполяцией -- для переключателя в отчёте
+        import copy
+        b = copy.copy(a)
+        b.no_interp = not a.no_interp
+        ev_b, ev2_b, _, _, _, g1_b, g2_b = process_clob(a.data, win, b)
+        alt = dict(events=ev_b, events2=ev2_b, bt1=list(g1_b), bt2=list(g2_b), interp=not b.no_interp,
+                   maxDate=max((e["d"] for e in ev_b + ev2_b), default=""))
+        print(f"(переключатель интерполяции: второй вариант посчитан, событий {len(ev_b)})")
     print_coverage(cov, a.data)
     print("=== РЕЗУЛЬТАТ ===")
     print(f"город-дней с данными после {a.start_hour:g}:00: {diag['groups']}")
@@ -1123,7 +1149,7 @@ def main():
                                 set(a.cities.split(",")) if a.cities else None) if a.live_trades_dir else []
         if a.live_trades_dir:
             print(f"Реальных сделок ({a.live_strategy}) для линии факта: {len(live)}")
-        f.write(build_html(events, events2, a, g1, g2, live))
+        f.write(build_html(events, events2, a, g1, g2, live, alt))
     print(f"\nОтчёт: {out}")
 
 
