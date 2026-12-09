@@ -1,62 +1,51 @@
 # config/watched_icaos_fav.yaml — города бота «Фаворит» (src/fav_bot.py). Пороги цены и лот -- общие, в fav_bot.yaml.
-# Список 05.12.2026: прибыльные на графике 5 отчёта fav75 (бэктест с 6:00, 6 месяцев, 75–100¢) до Miami включительно,
-# по убыванию результата.
+# Список 09.12.2026: прибыльные на графике бэктеста отчёта fav75 (22 города), по убыванию результата.
 
 defaults:
   comment: ""
 
 watched_icaos:
-  KAUS:
-    city: "Austin"
-  SAEZ:
-    city: "Buenos Aires"
-  ZSPD:
-    city: "Shanghai"
-  OEJN:
-    city: "Jeddah"
-  RKSI:
-    city: "Seoul"
-  EHAM:
-    city: "Amsterdam"
-  MPMG:
-    city: "Panama City"
-  RPLL:
-    city: "Manila"
-  KLAX:
-    city: "Los Angeles"
   KHOU:
     city: "Houston"
-  NZWN:
-    city: "Wellington"
-  KSFO:
-    city: "San Francisco"
+  KAUS:
+    city: "Austin"
   LIMC:
     city: "Milan"
-  EDDM:
-    city: "Munich"
-  EPWA:
-    city: "Warsaw"
-  KLGA:
-    city: "NYC"
   CYYZ:
     city: "Toronto"
-  ZGSZ:
-    city: "Shenzhen"
+  SAEZ:
+    city: "Buenos Aires"
   LFPG:
     city: "Paris"
-  ZHHH:
-    city: "Wuhan"
-  WSSS:
-    city: "Singapore"
-  ZBAA:
-    city: "Beijing"
-  ZUUU:
-    city: "Chengdu"
+  NZWN:
+    city: "Wellington"
   ZUCK:
     city: "Chongqing"
-  ZSQD:
-    city: "Qingdao"
-  KATL:
-    city: "Atlanta"
-  KMIA:
-    city: "Miami"
+  ZGSZ:
+    city: "Shenzhen"
+  RPLL:
+    city: "Manila"
+  KSFO:
+    city: "San Francisco"
+  RKSI:
+    city: "Seoul"
+  OEJN:
+    city: "Jeddah"
+  ZHHH:
+    city: "Wuhan"
+  ZUUU:
+    city: "Chengdu"
+  MPMG:
+    city: "Panama City"
+  WMKK:
+    city: "Kuala Lumpur"
+  EPWA:
+    city: "Warsaw"
+  EHAM:
+    city: "Amsterdam"
+  KLAX:
+    city: "Los Angeles"
+  EDDM:
+    city: "Munich"
+  VILK:
+    city: "Lucknow"

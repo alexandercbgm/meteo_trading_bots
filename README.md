@@ -30,7 +30,7 @@ Every minute:
    `alert_cooldown_sec` per problem), with a message when the problem is gone.
    Wunderground mining is off.
 2. **Signals** (`FavSignalMonitor`): for the cities in `config/watched_icaos_fav.yaml`
-   (27 cities since 05.12.2026), from local midnight the bot
+   (22 cities since 09.12.2026), from local midnight the bot
    waits for the first bucket whose Yes ask reaches `low_price_cents` (73¢). If that
    ask is at most `high_price_cents` (80¢), it buys `lot_size` shares with a limit
    order at `high_price_cents` through the same `TradingEngine` as before (strategy set
