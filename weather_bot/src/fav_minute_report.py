@@ -600,7 +600,9 @@ const state = {p1: '30', p2: '30', p3: '30', p4: '30', p5: '30', p6: '30', B5: [
 const cfg = {displaylogo: false, responsive: true};
 const dayNum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
 const MAXD = DATA.events.length ? dayNum(DATA.maxDate) : 0;
-const inP = (e, p) => p === '30' ? dayNum(e.d) > MAXD - 30 : p === '180' ? dayNum(e.d) > MAXD - 183 : true;
+// период: '30' -- последние 30 дней, 'YYYY-MM' -- календарный месяц, '180' -- последние 6 месяцев, 'date' -- всё
+const inP = (e, p) => p === '30' ? dayNum(e.d) > MAXD - 30 : p === '180' ? dayNum(e.d) > MAXD - 183
+  : /^\d{4}-\d{2}$/.test(p) ? e.d.startsWith(p) : true;
 const cityColor = c => `hsl(${(CITIES.indexOf(c) * 137.5) % 360},55%,50%)`;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
@@ -978,6 +980,20 @@ CITIES.forEach(c => {
 const setAll = v => { sel.clear(); if (v) CITIES.forEach(c => sel.add(c)); cbox.querySelectorAll('input').forEach(i => i.checked = v); renderAll(); };
 document.getElementById('all').onclick = () => setAll(true);
 document.getElementById('none').onclick = () => setAll(false);
+// Месяцы между «30 дней» и «6 месяцев» -- до 6 последних календарных месяцев, по которым есть данные
+const MONTHS = [...new Set([...E, ...E2, ...(DATA.bt1 || []), ...(DATA.bt2 || []), ...LIVE].map(x => String(x.d).slice(0, 7))
+  .filter(m => /^\d{4}-\d{2}$/.test(m)))].sort().slice(-6);
+['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].forEach(n => {
+  const first = document.querySelector(`input[name=${n}][value="30"]`);
+  if (!first) return;
+  let after = first.closest('label');
+  MONTHS.forEach(m => {
+    const lab = document.createElement('label');
+    lab.innerHTML = `<input type="radio" name="${n}" value="${m}"> ${m}`;
+    after.after(' ', lab);
+    after = lab;
+  });
+});
 ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].forEach(n => document.querySelectorAll(`input[name=${n}]`).forEach(r => r.onchange = () => { state[n] = r.value; renderAll(); }));
 [['st5', 'st5'], ['st6', 'st6']].forEach(([id, k]) => {
   const el = document.getElementById(id);
