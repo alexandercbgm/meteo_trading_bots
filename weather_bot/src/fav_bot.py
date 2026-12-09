@@ -209,20 +209,17 @@ class FavSignalMonitor:
     def day_summary(self, date_str):
         tag = "#Signal_Summary_Min" if self.kind == "min" else "#Signal_Summary"
         lines = [f"🎯 <b>Сводка сигналов {self.title}</b> за {date_str} {tag}"]
-        no_market = []
         for icao, cfg in self.watched.items():
             rec = self.state.get(f"{date_str}|{icao}")
             name = _city_tag(self.cities[icao]["name"])
             if rec is None and self.has_event is not None and not self.has_event(date_str, icao):
-                no_market.append(name)
+                continue  # у города нет рынка (min) -- в сводку не пишем
             elif rec is None:
                 lines.append(f"{name}: нет сигнала (не дошла до {self.low:.0f}¢)")
             elif rec["status"] == "signal":
                 lines.append(f"{name}: ✅ {rec['bucket']} по {rec['price']:.1f}¢ в {rec['time']}" + (" (на старте)" if rec.get("note") else ""))
             else:
                 lines.append(f"{name}: ⏭️ {rec['bucket']} сразу по {rec['price']:.1f}¢ в {rec['time']}, выше порога")
-        if no_market:
-            lines.append(f"Нет рынка {self.kind} ({len(no_market)}): {', '.join(no_market)}")
         return "\n".join(lines)
 
 
