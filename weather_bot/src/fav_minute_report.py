@@ -498,9 +498,7 @@ __PLOTLY__
 <div class="card" data-full>
   <h2>1. Следующая Yes и No фаворита в момент, когда фаворит достиг __THR__¢</h2>
   <div class="ctl">
-    <label><input type="radio" name="p1" value="30" checked> 30 дней</label>
-    <label><input type="radio" name="p1" value="180"> 6 месяцев</label>
-    <label><input type="radio" name="p1" value="date"> Дата</label>
+    <label>Период: <select id="p1" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option><option value="date">Дата</option></select></label>
     <span id="dnav" hidden><button id="prev" title="Предыдущая дата">◀</button> <select id="dsel"></select> <button id="next" title="Следующая дата">▶</button></span>
   </div>
   <div id="c1" class="plot" style="height:520px"></div>
@@ -510,8 +508,7 @@ __PLOTLY__
 <div class="card" data-full>
   <h2>2. Промахи фаворита по городам</h2>
   <div class="ctl">
-    <label><input type="radio" name="p2" value="30" checked> 30 дней</label>
-    <label><input type="radio" name="p2" value="180"> 6 месяцев</label>
+    <label>Период: <select id="p2" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
   </div>
   <div id="c2" class="plot" style="height:480px"></div>
   <p class="note" id="note2"></p>
@@ -520,8 +517,7 @@ __PLOTLY__
 <div class="card" data-full>
   <h2>3. Длины серий промахов подряд</h2>
   <div class="ctl">
-    <label><input type="radio" name="p3" value="30" checked> 30 дней</label>
-    <label><input type="radio" name="p3" value="180"> 6 месяцев</label>
+    <label>Период: <select id="p3" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
   </div>
   <div id="c3" class="plot" style="height:440px"></div>
   <p class="note" id="note3"></p>
@@ -530,8 +526,7 @@ __PLOTLY__
 <div class="card" data-full>
   <h2>4. Максимальная серия промахов по городам и её структура</h2>
   <div class="ctl">
-    <label><input type="radio" name="p4" value="30" checked> 30 дней</label>
-    <label><input type="radio" name="p4" value="180"> 6 месяцев</label>
+    <label>Период: <select id="p4" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
   </div>
   <div id="c4" class="plot" style="height:480px"></div>
   <p class="note" id="note4"></p>
@@ -540,8 +535,7 @@ __PLOTLY__
 <div class="card">
   <h2>5. Доходность простого бэктеста по городам при входе с __START1__:00</h2>
   <div class="ctl">
-    <label><input type="radio" name="p5" value="30" checked> 30 дней</label>
-    <label><input type="radio" name="p5" value="180"> 6 месяцев</label>
+    <label>Период: <select id="p5" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
     <span class="rng"><span class="note">Покупаем по ask:</span>
       <label>От <input type="number" id="lo5" min="0" max="100" step="1" value="__THR__"></label>
       <label>До <input type="number" id="hi5" min="0" max="100" step="1" value="__HI__"></label>
@@ -566,8 +560,7 @@ __PLOTLY__
 <div class="card" data-full>
   <h2>6. Доходность простого бэктеста по городам при входе с __START2__:00</h2>
   <div class="ctl">
-    <label><input type="radio" name="p6" value="30" checked> 30 дней</label>
-    <label><input type="radio" name="p6" value="180"> 6 месяцев</label>
+    <label>Период: <select id="p6" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
     <span class="rng"><span class="note">Покупаем по ask:</span>
       <label>От <input type="number" id="lo6" min="0" max="100" step="1" value="__THR__"></label>
       <label>До <input type="number" id="hi6" min="0" max="100" step="1" value="__HI__"></label>
@@ -984,17 +977,12 @@ document.getElementById('none').onclick = () => setAll(false);
 const MONTHS = [...new Set([...E, ...E2, ...(DATA.bt1 || []), ...(DATA.bt2 || []), ...LIVE].map(x => String(x.d).slice(0, 7))
   .filter(m => /^\d{4}-\d{2}$/.test(m)))].sort().slice(-6);
 ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].forEach(n => {
-  const first = document.querySelector(`input[name=${n}][value="30"]`);
-  if (!first) return;
-  let after = first.closest('label');
-  MONTHS.forEach(m => {
-    const lab = document.createElement('label');
-    lab.innerHTML = `<input type="radio" name="${n}" value="${m}"> ${m}`;
-    after.after(' ', lab);
-    after = lab;
-  });
+  const el = document.getElementById(n);
+  if (!el) return;
+  let after = el.querySelector('option[value="30"]');
+  MONTHS.forEach(m => { const o = new Option(m, m); after.after(o); after = o; });
+  el.onchange = () => { state[n] = el.value; el.blur(); renderAll(); };
 });
-['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].forEach(n => document.querySelectorAll(`input[name=${n}]`).forEach(r => r.onchange = () => { state[n] = r.value; renderAll(); }));
 [['st5', 'st5'], ['st6', 'st6']].forEach(([id, k]) => {
   const el = document.getElementById(id);
   el.onchange = () => { state[k] = el.checked; renderAll(); };
