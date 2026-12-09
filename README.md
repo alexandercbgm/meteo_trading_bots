@@ -70,7 +70,9 @@ actuals for the finished day, resolution of open positions, the trading summary
 lists only cities that had a min market), the min actuals (`#Fact_Summary_Min`, only for cities
 with a min event this month, saved to `data_mining/polymarket_gamma_min/`) and the reports on the minute data from `reports.since` (06.12.2026), built one after
 another in separate processes (`src/fav_minute_report.py`, based on the `fav75_report.py`
-study, entry at the real minute price without interpolation):
+study, entry at the real minute price without interpolation; the fast-check prices from
+`changes/` are merged in, so the backtest sees the same 5-second prices the bot saw and
+enters at the same moment and price; `--no-changes` turns this off):
 
 - `data_mining/reports/fav_minute_report_all_max.html` — all cities, all charts;
 - `data_mining/reports/fav_minute_report_bot_max.html` — the bot's cities, backtest only

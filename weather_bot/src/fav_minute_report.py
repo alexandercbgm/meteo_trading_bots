@@ -114,7 +114,7 @@ def group_records(piv, real, win, day, ic):
             li = idx_of[fav] = len(labs)
             labs.append(str(fav))
             rs.append(calc_res(ws, sig(fav), buckets)[0])
-        recs.append([int(slots[i]), li, fnum(v), 0 if realv[i, ci] else 1, 1 if i == 0 else 0])
+        recs.append([tnum(slots[i]), li, fnum(v), 0 if realv[i, ci] else 1, 1 if i == 0 else 0])
     return labs, rs, recs
 
 
@@ -125,7 +125,7 @@ def minute_pivots(g, interp):
     rawno = g.pivot(index="slot_min", columns="bucket", values="ask_no").sort_index()
     if not interp or raw.empty:
         return raw, rawno, raw.notna()
-    grid = range(int(raw.index.min()), int(raw.index.max()) + 1)
+    grid = sorted(set(range(int(raw.index.min()), int(raw.index.max()) + 1)) | set(raw.index))
     rr, rn = raw.reindex(grid), rawno.reindex(grid)
     real = rr.notna()
     iy = rr.interpolate(method="linear", limit_area="inside").round(1)
@@ -138,8 +138,21 @@ def slot_to_min(s):
     return int(m.group(1)) * 60 + int(m.group(2)) if m else None
 
 
+def time_to_min(s):
+    """"HH:MM:SS" -> дробные минуты от полуночи (время частой проверки бота)."""
+    m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", str(s))
+    return int(m.group(1)) * 60 + int(m.group(2)) + int(m.group(3) or 0) / 60 if m else None
+
+
 def min_to_slot(x):
-    return f"{int(x) // 60:02d}:{int(x) % 60:02d}"
+    t = int(round(float(x) * 60))
+    return f"{t // 3600:02d}:{t // 60 % 60:02d}" + (f":{t % 60:02d}" if t % 60 else "")
+
+
+def tnum(x):
+    """Минута для JSON: целая -- int, дробная (частая проверка) -- с точностью до секунды."""
+    x = float(x)
+    return int(x) if x.is_integer() else round(x, 4)
 
 
 def norm_date(series):
@@ -290,6 +303,8 @@ def process_clob(data, win, a):
                 except (TypeError, ValueError):
                     ask_no = float("nan")
                 rows.append((day, ic, r.get("city") or ic, slot, bucket, ask, ask_no))
+        if a.changes:
+            rows = merge_changes(rows, path, a, start_min, only)
         if not rows:
             continue
         df = pd.DataFrame(rows, columns=["date", "icao", "city", "slot_min", "bucket", "ask_yes", "ask_no"])
@@ -313,6 +328,67 @@ def process_clob(data, win, a):
     for ev in (events, events2):
         ev.sort(key=lambda e: (e["d"], e["city"]))
     return events, events2, diag, diag2, cov, g1, g2
+
+
+def merge_changes(rows, path, a, start_min, only):
+    """
+    Добавляет к минутным строкам дня цены из частых проверок бота (changes/polymarket_clob_changes_<дата>.jsonl --
+    так бот видит цены каждые 5 сек у городов с корзиной >= 50¢). В файле изменений -- только сдвинувшиеся цены,
+    поэтому на каждое время проверки собирается полный срез: последний минутный снимок, поверх него все изменения
+    до этого момента. Время такой строки -- дробная минута (с секундами).
+    """
+    m = re.search(r"(\d{4}_\d{2}_\d{2})\.jsonl$", os.path.basename(path))
+    if not m:
+        return rows
+    cpath = os.path.join(os.path.dirname(path), "changes", f"polymarket_clob_changes_{m.group(1)}.jsonl")
+    if not os.path.exists(cpath):
+        return rows
+    changes = {}
+    with open(cpath, encoding="utf-8") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+                if r.get("price") != "ask" or r.get("side") not in ("yes", "no"):
+                    continue
+                day, ic, t = norm1(r["date"]), r["icao"], time_to_min(r["time"])
+            except (ValueError, KeyError):
+                continue
+            if day is None or t is None or t < start_min or (a.since and day < a.since):
+                continue
+            if (only and ic not in only) or (_CITIES is not None and ic not in _CITIES):
+                continue
+            v = r.get("value")
+            changes.setdefault((day, ic), []).append(
+                (t, str(r["bucket"]), 0 if r["side"] == "yes" else 1, None if v is None else float(v), r.get("city") or ic))
+    if not changes:
+        return rows
+    by_group = {}
+    for row in rows:
+        by_group.setdefault((row[0], row[1]), []).append(row)
+    extra = []
+    for key, chs in changes.items():
+        snaps = {}
+        for row in by_group.get(key, []):
+            snaps.setdefault(row[3], {})[row[4]] = [row[5], row[6]]
+        city = chs[0][4]
+        # события по времени: минутный снимок (полный срез) и изменения; на одинаковом времени снимок раньше
+        timeline = sorted([(t, 0, snap) for t, snap in snaps.items()] + [(c[0], 1, c) for c in chs], key=lambda x: (x[0], x[1]))
+        state, pending = {}, None
+        for t, kind, item in timeline:
+            if kind == 0:
+                if pending is not None:
+                    extra += [(key[0], key[1], city, pending, b, v[0], v[1]) for b, v in state.items() if v[0] is not None]
+                    pending = None
+                state = {b: list(v) for b, v in item.items()}
+                continue
+            if pending is not None and t != pending:
+                extra += [(key[0], key[1], city, pending, b, v[0], v[1]) for b, v in state.items() if v[0] is not None]
+            _, bucket, side, val, _ = item
+            state.setdefault(bucket, [None, float("nan")])[side] = val if val is not None else (None if side == 0 else float("nan"))
+            pending = t
+        if pending is not None:
+            extra += [(key[0], key[1], city, pending, b, v[0], v[1]) for b, v in state.items() if v[0] is not None]
+    return rows + extra
 
 
 # ───────────────────────── поиск событий ─────────────────────────
@@ -737,7 +813,10 @@ const inRng = (e, r) => e.favp !== null && e.favp >= r.lo && e.favp <= r.hi;    
 const r2 = x => Math.round(x * 100) / 100;
 const money = x => (x >= 0 ? '+' : '−') + '$' + Math.abs(x).toFixed(2);
 const dayStr = n => new Date(n * 864e5).toISOString().slice(0, 10);
-const hhmm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const hhmm = m => {  // минуты от полуночи; дробные (частые проверки бота) -- с секундами
+  const t = Math.round(m * 60), h = Math.floor(t / 3600), mi = Math.floor(t / 60) % 60, se = t % 60;
+  return String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0') + (se ? ':' + String(se).padStart(2, '0') : '');
+};
 const favLabel = e => `фаворит ${e.fav}: ask ${e.favp}¢ в ${e.t}${e.ip ? ' (интерполяция между замерами)' : ' (реальный замер)'}<br>покупка по ${e.favp}¢`;
 const bound = {};
 
@@ -986,6 +1065,8 @@ def main():
     ap.add_argument("--since", default="", help="не раньше этой даты YYYY-MM-DD")
     ap.add_argument("--live-trades-dir", default="", help="папка журналов сделок бота (trades_*.jsonl) -- линия факта")
     ap.add_argument("--live-strategy", default="fav_threshold", help="набор стратегий TradingEngine для линии факта")
+    ap.add_argument("--no-changes", dest="changes", action="store_false",
+                    help="не учитывать цены частых проверок бота (<clob-dir>/changes/), только минутные снимки")
     ap.add_argument("--facts-dir", default="", help="папка месячных файлов факта (по умолчанию <data>/polymarket_gamma)")
     ap.add_argument("--kind", default="max", choices=["max", "min"], help="рынок: max (highest) или min (lowest) -- для заголовка")
     ap.add_argument("--trace", default="", help="печать динамики цен для ICAO:YYYY-MM-DD (отладка)")
