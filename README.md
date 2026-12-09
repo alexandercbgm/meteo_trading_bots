@@ -85,6 +85,18 @@ enters at the same moment and price; `--no-changes` turns this off):
   the same two reports for the min markets (min minute prices and min actuals; no live line,
   since min signals are not traded). They are built only once min data exists.
 
+The same script also rebuilds the original `fav75_report.py` study on the old 15-minute
+prices (`data_mining/polymarket_clob/`), with all the improvements above:
+
+```
+python -m src.fav_minute_report --clob-dir data_mining/polymarket_clob --start-hour 6 --start-hour2 12 \
+  --lo 75 --hi 100 --no-changes --title "Фаворит дорожает до 75¢ (15-минутные цены)" \
+  --out data_mining/reports/fav75_report.html
+```
+
+Prices are not interpolated between the 15-minute snapshots by default (interpolation looks
+ahead to the next snapshot); add `--interp` to get the old behaviour.
+
 All parameters (thresholds, lot, cities file, miner and report settings) are in
 `config/fav_bot.yaml`; it has no secrets, so it can be copied to the server as is.
 Jinan and Zhengzhou were delisted on Polymarket and are removed from `src/cities.py`.

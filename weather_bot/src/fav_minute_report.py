@@ -457,7 +457,7 @@ def detect_group(piv, pivno, real, day, ic, city, win, a, events, diag, include_
 # ───────────────────────── HTML ─────────────────────────
 HTML = r"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Фаворит __KIND__ ≥ __THR__¢</title>
+<title>__PAGETITLE__</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1c2330;--mut:#667085;--line:#e3e6ec;--acc:#2a5db0}
 @media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1c2027;--ink:#e6e9ef;--mut:#98a1b3;--line:#2b313b;--acc:#7aa7ee}}
@@ -1044,10 +1044,11 @@ def build_html(events, events2, a, g1=(), g2=(), live=()):
     )
     thr_txt = str(int(a.thr)) if float(a.thr).is_integer() else str(a.thr)
     hi_txt = str(int(a.hi)) if float(a.hi).is_integer() else str(a.hi)
-    title = (f"Бот «Фаворит {a.kind}»: бэктест {thr_txt}–{hi_txt}¢ с 00:00" if a.only_backtest
-             else f"Фаворит {a.kind} дорожает до {thr_txt}¢ (минутные цены)")
+    title = a.title or (f"Бот «Фаворит {a.kind}»: бэктест {thr_txt}–{hi_txt}¢ с 00:00" if a.only_backtest
+                        else f"Фаворит {a.kind} дорожает до {thr_txt}¢ (минутные цены)")
     return (HTML.replace("__PLOTLY__", plotly_tag)
             .replace("__TITLE__", title)
+            .replace("__PAGETITLE__", a.title or f"Фаворит {a.kind} ≥ {thr_txt}¢")
             .replace("__KIND__", a.kind)
             .replace("__HI__", hi_txt)
             .replace("__THR__", thr_txt)
@@ -1081,6 +1082,7 @@ def main():
     ap.add_argument("--no-changes", dest="changes", action="store_false",
                     help="не учитывать цены частых проверок бота (<clob-dir>/changes/), только минутные снимки")
     ap.add_argument("--facts-dir", default="", help="папка месячных файлов факта (по умолчанию <data>/polymarket_gamma)")
+    ap.add_argument("--title", default="", help="свой заголовок отчёта (например, для 15-минутных данных fav75)")
     ap.add_argument("--kind", default="max", choices=["max", "min"], help="рынок: max (highest) или min (lowest) -- для заголовка")
     ap.add_argument("--trace", default="", help="печать динамики цен для ICAO:YYYY-MM-DD (отладка)")
     a = ap.parse_args()
