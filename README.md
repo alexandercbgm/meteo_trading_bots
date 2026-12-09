@@ -94,7 +94,7 @@ prices (`data_mining/polymarket_clob/`), with all the improvements above:
 
 ```
 python -m src.fav_minute_report --clob-dir data_mining/polymarket_clob --start-hour 6 --start-hour2 12 \
-  --lo 75 --hi 100 --no-changes --interp-toggle --title "Фаворит дорожает до 75¢ (15-минутные цены)" \
+  --lo 75 --hi 100 --no-changes --interp-toggle --fifteen-min \
   --out data_mining/reports/fav75_report.html
 ```
 

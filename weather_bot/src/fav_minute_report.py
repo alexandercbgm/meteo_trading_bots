@@ -1086,11 +1086,16 @@ def main():
     ap.add_argument("--facts-dir", default="", help="папка месячных файлов факта (по умолчанию <data>/polymarket_gamma)")
     ap.add_argument("--interp-toggle", action="store_true",
                     help="посчитать и с интерполяцией, и без -- в отчёте переключатель (файл почти вдвое больше)")
+    ap.add_argument("--fifteen-min", action="store_true",
+                    help="заголовок для старых 15-минутных цен (fav75) -- без кириллицы в команде (PowerShell портит её в ssh)")
     ap.add_argument("--title", default="", help="свой заголовок отчёта (например, для 15-минутных данных fav75)")
     ap.add_argument("--kind", default="max", choices=["max", "min"], help="рынок: max (highest) или min (lowest) -- для заголовка")
     ap.add_argument("--trace", default="", help="печать динамики цен для ICAO:YYYY-MM-DD (отладка)")
     a = ap.parse_args()
     a.no_interp = not a.interp
+    if a.fifteen_min and not a.title:
+        thr = int(a.thr) if float(a.thr).is_integer() else a.thr
+        a.title = f"Фаворит дорожает до {thr}¢ (15-минутные цены)"
     a.bt_hours = [float(x) for x in a.bt_hours.split(",") if x.strip()] if a.bt_hours else [a.start_hour, a.start_hour2]
     a.clob_dir = a.clob_dir or os.path.join(a.data, "polymarket_clob_1min")
 
