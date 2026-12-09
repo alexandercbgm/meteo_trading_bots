@@ -72,8 +72,8 @@ with a min event this month, saved to `data_mining/polymarket_gamma_min/`) and t
 another in separate processes (`src/fav_minute_report.py`, based on the `fav75_report.py`
 study, entry at the real minute price without interpolation):
 
-- `data_mining/reports/fav_minute_report_all.html` — all cities, all charts;
-- `data_mining/reports/fav_minute_report_bot.html` — the bot's cities, backtest only
+- `data_mining/reports/fav_minute_report_all_max.html` — all cities, all charts;
+- `data_mining/reports/fav_minute_report_bot_max.html` — the bot's cities, backtest only
   (buy by ask from 00:00 within the bot's range), with the bot's real trades on top: a total
   curve "backtest vs live", orange "live" bars per city and a live line on each city's
   curve. Live results come from the trade journals (`trades_*.jsonl`, strategy set

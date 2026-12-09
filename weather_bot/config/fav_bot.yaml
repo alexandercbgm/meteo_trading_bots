@@ -34,7 +34,7 @@ min_market:                     # рынки минимальной темпер
 reports:
   enabled: true
   since: "2026-12-06"           # минутные данные с этой даты
-  all_cities_file: "fav_minute_report_all.html"   # в config.paths.report_dir
-  bot_file: "fav_minute_report_bot.html"
+  all_cities_file: "fav_minute_report_all_max.html"   # в config.paths.report_dir
+  bot_file: "fav_minute_report_bot_max.html"
   all_cities_file_min: "fav_minute_report_all_min.html"   # то же по рынкам min
   bot_file_min: "fav_minute_report_bot_min.html"
