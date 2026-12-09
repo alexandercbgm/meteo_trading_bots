@@ -65,9 +65,9 @@ Every minute:
 Once a day, right after midnight in Seattle (`config.scheduler`, as before): Polymarket
 actuals for the finished day, resolution of open positions, the trading summary
 (`#Bet_Summary`, counted from `strategy.summary_from_date`), the signal summary
-(`#Signal_Summary` for max, `#Signal_Summary_Min` for min), the mining summary
-(`#Mining_Summary` / `#Mining_Summary_Min`: minutes captured per city, API problems; the min one
-lists only cities that had a min market), the min actuals (`#Fact_Summary_Min`, only for cities
+(`#Signal_Summary`, separate max and min messages under the same tag), the mining summary
+(`#Mining_Summary`, also max and min: minutes captured per city, API problems; the min one
+lists only cities that had a min market), the min actuals (`#Fact_Summary` too, only for cities
 with a min event this month, saved to `data_mining/polymarket_gamma_min/`) and the reports on the minute data from `reports.since` (06.12.2026), built one after
 another in separate processes (`src/fav_minute_report.py`, based on the `fav75_report.py`
 study, entry at the real minute price without interpolation; the fast-check prices from

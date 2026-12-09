@@ -207,7 +207,7 @@ class FavSignalMonitor:
         return hot
 
     def day_summary(self, date_str):
-        tag = "#Signal_Summary_Min" if self.kind == "min" else "#Signal_Summary"
+        tag = "#Signal_Summary"
         lines = [f"🎯 <b>Сводка сигналов {self.title}</b> за {date_str} {tag}"]
         for icao, cfg in self.watched.items():
             rec = self.state.get(f"{date_str}|{icao}")
@@ -311,7 +311,7 @@ class FavBot:
     def _mining_summary(self, date_str, miner=None):
         miner = miner or self.miner
         cov = miner.day_coverage(date_str)
-        tag = "#Mining_Summary_Min" if miner.kind == "min" else "#Mining_Summary"
+        tag = "#Mining_Summary"
         lines = [f"📋 <b>Сводка майнинга цен Polymarket {miner.kind}</b> за {date_str} {tag}",
                  "Минут снято из 1440 (по местной дате города):"]
         icaos = list(self.cities)

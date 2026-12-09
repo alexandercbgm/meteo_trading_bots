@@ -419,7 +419,7 @@ class PolymarketActualsMiner:
                     if rec.get("date") == date_str:
                         bucket_by_icao[rec["icao"]] = rec["bucket"]
 
-        tag = "#Fact_Summary_Min" if self.kind == "min" else "#Fact_Summary"
+        tag = "#Fact_Summary"
         lines = [f"📋 <b>Сводка факта Polymarket{self.title_suffix}</b> за {date_str} {tag}"]
         for icao, info in self.cities.items():
             if icaos is not None and icao not in icaos:
