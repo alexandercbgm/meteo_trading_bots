@@ -565,16 +565,16 @@ const BT_HTML = s => `
     <label title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
       <input type="checkbox" id="st${s.k}" checked> входить на старте (${s.h}:00), если уже ≥ От</label>
   </div>
-  <p class="note">Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой начиная с ${s.h}:00 достигшая цены От (любое значение): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к ${s.h}:00 корзина уже стоит ≥ От, входим по первой доступной цене в ${s.h}:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — над графиком откроется кривая бэктеста по этому городу.</p>
+  <p class="note">Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой начиная с ${s.h}:00 достигшая цены От (любое значение): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к ${s.h}:00 корзина уже стоит ≥ От, входим по первой доступной цене в ${s.h}:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — под общей кривой откроется кривая бэктеста по этому городу.</p>
+  <div id="pst${s.k}" class="stats"></div>
+  <div id="c${s.k}p" class="plot" style="height:320px"></div>
+  <p class="note" id="note${s.k}p"></p>
   <div id="bt${s.k}" hidden style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 10px">
     <div class="ctl" style="justify-content:space-between;margin:0"><b id="bttitle${s.k}"></b><button id="btclose${s.k}" title="Закрыть">✕</button></div>
     <div id="c${s.k}b" class="plot" style="height:300px"></div>
     <div id="btstats${s.k}" class="stats"></div>
     <p class="note" id="btnote${s.k}"></p>
   </div>
-  <div id="pst${s.k}" class="stats"></div>
-  <div id="c${s.k}p" class="plot" style="height:320px"></div>
-  <p class="note" id="note${s.k}p"></p>
   <div id="c${s.k}" class="plot" style="height:480px"></div>
   <p class="note" id="note${s.k}"></p>
 </div>`;
