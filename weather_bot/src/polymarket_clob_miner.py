@@ -139,7 +139,7 @@ class PolymarketClobMiner:
         match = TEMP_LABEL_RE.search(question or "")
         return match.group(0) if match else None
 
-    def _fetch_event_markets(self, icao, now_local):
+    def _fetch_event_markets(self, icao, now_local, quiet=False):
         """
         Gamma API: [{"label","price","yes_token","no_token"}, ...] по событию
         города на ТЕКУЩУЮ (для этого города) локальную дату — тот же шаблон
@@ -168,7 +168,7 @@ class PolymarketClobMiner:
             return []
         if not events:
             # рынков минимальной температуры у большинства городов нет -- не засорять лог
-            (self.logger.debug if self.event_prefix == "lowest" else self.logger.info)(
+            (self.logger.debug if quiet or self.event_prefix == "lowest" else self.logger.info)(
                 f"ℹ️ [CLOB-API] Событие не найдено: {icao} ({event_slug})")
             return []
 

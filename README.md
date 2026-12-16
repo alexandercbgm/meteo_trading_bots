@@ -61,6 +61,13 @@ Every minute:
    signal monitor runs the same rules for the strategy cities that have a min market and
    posts **"Favorite min"** messages (state in `data_mining/trading/fav_signals_min.json`).
    Min signals are Telegram-only: the bot does not trade the min markets.
+5. **Prices ahead** (`minute_miner.ahead_days`, default `[1, 2]`): in the same minute and the
+   same `/books` request, both miners (max and min) also capture the events for tomorrow and
+   the day after (city's local date) -- bid/ask of Yes and No for every bucket. They go to
+   `<output_dir>_ahead/polymarket_clob_1min_ahead_<local capture date>.jsonl`
+   (`data_mining/polymarket_clob_1min_ahead/`, `data_mining/polymarket_clob_1min_min_ahead/`):
+   `date` is the event date, `snapshot_date`/`snapshot_slot` the local capture date and minute,
+   `days_ahead` 1 or 2. Signals, reports and summaries do not read these files; `[]` turns it off.
 
 Once a day, right after midnight in Seattle (`config.scheduler`, as before): Polymarket
 actuals for the finished day, resolution of open positions, the trading summary

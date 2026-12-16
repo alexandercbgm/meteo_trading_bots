@@ -19,6 +19,12 @@ lowest-temperature-in-… (рынок минимальной температу�
 
 Формат записи тот же, что у 15-минутного майнера:
 {"date", "icao", "city", "snapshot_slot", "snapshot_timestamp", "bucket", "bid_yes", "ask_yes", "bid_no", "ask_no"}.
+
+Заранее (minute_miner.ahead_days, по умолчанию [1, 2]): в той же минуте и тем же запросом /books снимаются и
+события на завтра и послезавтра (по местной дате города) -- в папку <output_dir>_ahead, по файлу на сутки
+съёмки (polymarket_clob_1min_ahead_<местная дата съёмки>.jsonl). В записи "date" -- дата события,
+"snapshot_date" и "snapshot_slot" -- местные дата и минута съёмки, "days_ahead" -- за сколько дней до события.
+Сигналы, отчёты и сводки эти файлы не читают.
 """
 
 import json
@@ -54,6 +60,10 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
         self.alert_cooldown_sec = int(getattr(mcfg, "alert_cooldown_sec", 1800))
         self.min_books_ratio = float(getattr(mcfg, "min_books_ratio", 0.9))
         self.gamma_retry_sec = int(getattr(mcfg, "gamma_retry_sec", 600))
+        ahead = getattr(mcfg, "ahead_days", [1, 2])
+        self.ahead_days = sorted({int(x) for x in (ahead or []) if int(x) > 0})
+        self.ahead_dir = getattr(mcfg, "ahead_dir", None) or f"{str(mcfg.output_dir).rstrip('/')}_ahead"
+        self._ahead_written = set()    # {(местная дата съёмки, icao, минута)} -- уже записанные минуты «заранее»
         name = "clob_minute_miner" if kind == "max" else "clob_minute_miner_min"
         logger = logger or build_logger(
             "ClobMinuteMiner" if kind == "max" else "ClobMinuteMinerMin", os.path.join(config.paths.log_dir, name), f"{name}.log"
@@ -181,7 +191,7 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
     # Запросы с проверкой ответов
     # ------------------------------------------------------------------ #
 
-    def _event_markets(self, icao, now_local):
+    def _event_markets(self, icao, now_local, quiet=False):
         """Бакеты события города на его локальную дату. Пустой результат (событие ещё не создано или ошибка)
         не кэшируется на весь день, а повторяется не раньше чем через gamma_retry_sec."""
         date_str = now_local.strftime("%Y-%m-%d")
@@ -191,7 +201,7 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
         failed_at = self._gamma_failed_at.get(key)
         if failed_at is not None and time.time() - failed_at < self.gamma_retry_sec:
             return []
-        markets = self._fetch_event_markets(icao, now_local)
+        markets = self._fetch_event_markets(icao, now_local, quiet=quiet)
         if markets:
             self._gamma_cache[key] = markets
             self._gamma_failed_at.pop(key, None)
@@ -276,8 +286,19 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
             if no_event:
                 self.logger.info(f"ℹ️ [CLOB-1min {self.kind}] Нет события у {len(no_event)} городов: {', '.join(sorted(no_event))}")
 
+        # события на завтра/послезавтра: (icao, now_local, slot, дата съёмки, дней вперёд, бакеты)
+        ahead = []
+        for icao, now_local, slot, date_str in due:
+            if (date_str, icao, slot) in self._ahead_written:
+                continue
+            for k in self.ahead_days:
+                mk = self._event_markets(icao, now_local + timedelta(days=k), quiet=True)
+                if mk:
+                    ahead.append((icao, now_local, slot, date_str, k, mk))
+
         token_ids = list(dict.fromkeys(
-            t for icao, _, _, _ in due for m in city_markets[icao] for t in (m["yes_token"], m["no_token"])
+            [t for icao, _, _, _ in due for m in city_markets[icao] for t in (m["yes_token"], m["no_token"])] +
+            [t for *_, mk in ahead for m in mk for t in (m["yes_token"], m["no_token"])]
         ))
         if not token_ids:
             return {}
@@ -306,12 +327,39 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
                                 "bid_yes": bid_yes, "ask_yes": ask_yes, "bid_no": bid_no, "ask_no": ask_no})
             self._write_minute(icao, date_str, slot, now_local.isoformat(), buckets)
             result[icao] = {"now_local": now_local, "date": date_str, "slot": slot, "buckets": buckets}
+        if ahead:
+            self._write_ahead(ahead, books)
 
-        # кэш Gamma за прошедшие даты города больше не нужен
-        current = {icao: d for icao, _, _, d in due}
-        for key in [k for k in self._gamma_cache if k[0] in current and k[1] != current[k[0]]]:
+        # кэш Gamma за прошедшие даты города больше не нужен (сегодня и даты «заранее» остаются)
+        keep = {}
+        for icao, now_local, _, d in due:
+            keep[icao] = {d} | {(now_local + timedelta(days=k)).strftime("%Y-%m-%d") for k in self.ahead_days}
+        for key in [k for k in self._gamma_cache if k[0] in keep and k[1] not in keep[k[0]]]:
             del self._gamma_cache[key]
+        for key in [k for k in self._gamma_failed_at if k[0] in keep and k[1] not in keep[k[0]]]:
+            del self._gamma_failed_at[key]
         return result
+
+    def _write_ahead(self, ahead, books):
+        """Цены событий на завтра/послезавтра -- в <output_dir>_ahead, файл по местной дате съёмки."""
+        os.makedirs(self.ahead_dir, exist_ok=True)
+        by_file = {}
+        for icao, now_local, slot, snap_date, k, markets in ahead:
+            for m in markets:
+                bid_yes, ask_yes = self._best_bid_ask(books.get(m["yes_token"]))
+                bid_no, ask_no = self._best_bid_ask(books.get(m["no_token"]))
+                by_file.setdefault(snap_date, []).append({
+                    "date": (now_local + timedelta(days=k)).strftime("%Y-%m-%d"), "icao": icao,
+                    "city": self.cities[icao]["name"], "days_ahead": k, "snapshot_date": snap_date,
+                    "snapshot_slot": slot, "snapshot_timestamp": now_local.isoformat(), "bucket": m["label"],
+                    "bid_yes": bid_yes, "ask_yes": ask_yes, "bid_no": bid_no, "ask_no": ask_no,
+                })
+            self._ahead_written.add((snap_date, icao, slot))
+        for snap_date, recs in by_file.items():
+            path = os.path.join(self.ahead_dir, f"polymarket_clob_1min_ahead_{snap_date.replace('-', '_')}.jsonl")
+            with open(path, "a", encoding="utf-8") as f:
+                for r in recs:
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
     def _write_minute(self, icao, date_str, slot, snapshot_ts, buckets):
         path = self._output_path(date_str)
@@ -400,6 +448,7 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
     def prune_written_keys(self, keep_dates):
         """Не копить в памяти ключи прошедших дней (1440 минут × 47 городов в сутки)."""
         self.written_keys = {k for k in self.written_keys if k[0] in keep_dates}
+        self._ahead_written = {k for k in self._ahead_written if k[0] in keep_dates}
 
     # ------------------------------------------------------------------ #
     # Сводка майнинга за дату
