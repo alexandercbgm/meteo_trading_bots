@@ -15,6 +15,7 @@
 """
 import argparse
 import glob
+import gzip
 import json
 import math
 import os
@@ -32,6 +33,19 @@ except ImportError:
 
 
 # ───────────────────────── вспомогательное ─────────────────────────
+def open_text(path):
+    """Файл данных: обычный .jsonl или сжатый .jsonl.gz (майнер сжимает старые дни)."""
+    return gzip.open(path, "rt", encoding="utf-8") if path.endswith(".gz") else open(path, encoding="utf-8")
+
+
+def data_files(folder):
+    """*.jsonl и *.jsonl.gz папки по порядку; если есть оба варианта одного файла -- берём несжатый."""
+    plain = glob.glob(os.path.join(folder, "*.jsonl"))
+    have = set(plain)
+    gz = [p for p in glob.glob(os.path.join(folder, "*.jsonl.gz")) if p[:-3] not in have]
+    return sorted(plain + gz, key=lambda p: os.path.basename(p).replace(".gz", ""))
+
+
 def read_jsonl(paths):
     rows = []
     for p in sorted(paths):
@@ -254,7 +268,7 @@ def print_coverage(cov, data):
 
 def process_clob(data, win, a):
     """Потоково: один файл (день) за раз, чтобы не упереться в память."""
-    files = sorted(glob.glob(os.path.join(a.clob_dir, "*.jsonl")))
+    files = data_files(a.clob_dir)
     if not files:
         sys.exit(f"Нет файлов в {a.clob_dir}")
     only = set(a.cities.split(",")) if a.cities else None
@@ -269,7 +283,7 @@ def process_clob(data, win, a):
     diag2 = dict(groups=0, no_cross=0, at_start_skipped=0, unresolved=0, win_not_in_event=0)
     for path in files:
         rows = []
-        with open(path, encoding="utf-8") as f:
+        with open_text(path) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -346,14 +360,16 @@ def merge_changes(rows, path, a, start_min, only):
     поэтому на каждое время проверки собирается полный срез: последний минутный снимок, поверх него все изменения
     до этого момента. Время такой строки -- дробная минута (с секундами).
     """
-    m = re.search(r"(\d{4}_\d{2}_\d{2})\.jsonl$", os.path.basename(path))
+    m = re.search(r"(\d{4}_\d{2}_\d{2})\.jsonl(\.gz)?$", os.path.basename(path))
     if not m:
         return rows
     cpath = os.path.join(os.path.dirname(path), "changes", f"polymarket_clob_changes_{m.group(1)}.jsonl")
     if not os.path.exists(cpath):
-        return rows
+        cpath += ".gz"
+        if not os.path.exists(cpath):
+            return rows
     changes = {}
-    with open(cpath, encoding="utf-8") as f:
+    with open_text(cpath) as f:
         for line in f:
             try:
                 r = json.loads(line)

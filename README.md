@@ -68,6 +68,9 @@ Every minute:
    (`data_mining/polymarket_clob_1min_ahead/`, `data_mining/polymarket_clob_1min_min_ahead/`):
    `date` is the event date, `snapshot_date`/`snapshot_slot` the local capture date and minute,
    `days_ahead` 1 or 2. Signals, reports and summaries do not read these files; `[]` turns it off.
+6. **Compression** (`minute_miner.compress_after_days`, default 3): every night, before the
+   reports, minute-price files older than that (max, min, `changes/`, `_ahead`) are gzipped in
+   place (`*.jsonl` -> `*.jsonl.gz`, roughly 10x smaller). The report script reads both.
 
 Once a day, right after midnight in Seattle (`config.scheduler`, as before): Polymarket
 actuals for the finished day, resolution of open positions, the trading summary

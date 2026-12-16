@@ -27,8 +27,11 @@ lowest-temperature-in-… (рынок минимальной температу�
 Сигналы, отчёты и сводки эти файлы не читают.
 """
 
+import gzip
 import json
 import os
+import re
+import shutil
 import time
 from datetime import datetime, timedelta
 
@@ -64,6 +67,7 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
         self.ahead_days = sorted({int(x) for x in (ahead or []) if int(x) > 0})
         self.ahead_dir = getattr(mcfg, "ahead_dir", None) or f"{str(mcfg.output_dir).rstrip('/')}_ahead"
         self._ahead_written = set()    # {(местная дата съёмки, icao, минута)} -- уже записанные минуты «заранее»
+        self.compress_after_days = int(getattr(mcfg, "compress_after_days", 3))
         name = "clob_minute_miner" if kind == "max" else "clob_minute_miner_min"
         logger = logger or build_logger(
             "ClobMinuteMiner" if kind == "max" else "ClobMinuteMinerMin", os.path.join(config.paths.log_dir, name), f"{name}.log"
@@ -453,6 +457,37 @@ class PolymarketClobMinuteMiner(PolymarketClobMiner):
     # ------------------------------------------------------------------ #
     # Сводка майнинга за дату
     # ------------------------------------------------------------------ #
+
+    def compress_old(self):
+        """Сжимает в gzip файлы минутных цен (и changes/, и _ahead) за даты старше compress_after_days дней (UTC):
+        JSONL сжимается в 10-15 раз, отчёты читают и .jsonl.gz. Возвращает (файлов, байт до, байт после)."""
+        if self.compress_after_days <= 0:
+            return 0, 0, 0
+        cutoff = (datetime.now(pytz.utc).date() - timedelta(days=self.compress_after_days)).strftime("%Y_%m_%d")
+        n = before = after = 0
+        for d in (self.output_dir_minute, os.path.join(self.output_dir_minute, "changes"), self.ahead_dir):
+            if not os.path.isdir(d):
+                continue
+            for name in sorted(os.listdir(d)):
+                m = re.search(r"_(\d{4}_\d{2}_\d{2})\.jsonl$", name)
+                if not m or m.group(1) >= cutoff:
+                    continue
+                src = os.path.join(d, name)
+                tmp = src + ".gz.tmp"
+                try:
+                    with open(src, "rb") as fi, gzip.open(tmp, "wb", compresslevel=6) as fo:
+                        shutil.copyfileobj(fi, fo, 1 << 20)
+                    size_in, size_out = os.path.getsize(src), os.path.getsize(tmp)
+                    os.replace(tmp, src + ".gz")
+                    os.remove(src)
+                    n, before, after = n + 1, before + size_in, after + size_out
+                except Exception as e:
+                    self.logger.warning(f"⚠️ Не удалось сжать {src}: {e}")
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+        if n:
+            self.logger.info(f"🗜️ [CLOB-1min {self.kind}] Сжато файлов: {n}, {before / 1e6:.0f} МБ -> {after / 1e6:.0f} МБ")
+        return n, before, after
 
     def day_coverage(self, date_str):
         """{icao: число снятых минут} по файлу даты (локальная дата городов)."""

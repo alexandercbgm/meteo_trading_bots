@@ -337,11 +337,21 @@ class FavBot:
                          + (f"\nПроблемы API (UTC-сутки): {', '.join(problems)}" if problems else ""))
         return "\n".join(lines)
 
+    def _compress_minute_data(self):
+        """Старые дни минутных цен (max, min, changes, _ahead) -- в gzip, см. PolymarketClobMinuteMiner.compress_old."""
+        for m in (self.miner, self.miner_min):
+            if m is not None:
+                try:
+                    m.compress_old()
+                except Exception as e:
+                    self.logger.error(f"⚠️ Ошибка сжатия минутных цен: {e}")
+
     def _start_reports(self):
         """Оба отчёта на минутных данных — отдельными процессами по очереди (не одновременно: у сервера мало памяти),
         в фоновом потоке, чтобы майнинг не ждал их окончания."""
         rcfg = self.fb.reports
         if not getattr(rcfg, "enabled", True):
+            threading.Thread(target=self._compress_minute_data, daemon=True, name="fav-compress").start()
             return
         log_dir = os.path.join(self.config.paths.log_dir, "reports")
         os.makedirs(log_dir, exist_ok=True)
@@ -359,7 +369,7 @@ class FavBot:
                             "--out", os.path.join(report_dir, rcfg.bot_file)]),
         ]
         if self.min_enabled and os.path.isdir(self.min_output_dir) and any(
-                f.endswith(".jsonl") for f in os.listdir(self.min_output_dir)):
+                f.endswith((".jsonl", ".jsonl.gz")) for f in os.listdir(self.min_output_dir)):
             base_min = common + ["--clob-dir", self.min_output_dir, "--facts-dir", self.min_actuals_dir, "--kind", "min"]
             jobs += [
                 ("all_min", base_min + ["--out", os.path.join(report_dir, getattr(rcfg, "all_cities_file_min", None)
@@ -369,6 +379,7 @@ class FavBot:
                                                               or "fav_minute_report_bot_min.html")]),
             ]
         def run_jobs():
+            self._compress_minute_data()   # до отчётов: они читают эти файлы
             for name, cmd in jobs:
                 self.logger.info(f"📊 Строю отчёт ({name}): {' '.join(cmd)}")
                 with open(os.path.join(log_dir, f"fav_report_{name}.log"), "w", encoding="utf-8") as log:
