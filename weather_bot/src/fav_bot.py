@@ -379,15 +379,15 @@ class FavBot:
                                                               or "fav_minute_report_bot_min.html")]),
             ]
         if getattr(rcfg, "no_enabled", True):
-            # стратегия No: фаворит Yes дошёл до диапазона Yes -- покупаем No его корзины, если ask No в своём диапазоне
-            # (диапазоны -- значения по умолчанию, в отчёте они меняются)
+            # стратегия No: в слот раздела (0, 6, 12 ч; в день события, за 1 или за 2 дня) покупаем No самой дорогой Yes,
+            # если ask Yes и ask No в своих диапазонах (диапазоны -- значения по умолчанию, в отчёте они меняются)
             def num(name, default):
                 v = getattr(rcfg, name, None)
                 return str(default if v is None else v)
-            base_no = common + ["--clob-dir", self.fb.minute_miner.output_dir, "--kind", "max", "--no-bets",
+            base_no = common + ["--clob-dir", self.fb.minute_miner.output_dir, "--kind", "max", "--no-bets", "--no-slot",
                                 "--no-lo", num("no_lo", 0), "--no-hi", num("no_hi", 100)]
-            base_no[base_no.index("--lo") + 1] = num("no_yes_lo", self.monitor.low)
-            base_no[base_no.index("--hi") + 1] = num("no_yes_hi", self.monitor.high)
+            base_no[base_no.index("--lo") + 1] = num("no_yes_lo", 0)
+            base_no[base_no.index("--hi") + 1] = num("no_yes_hi", 100)
             jobs += [
                 ("no_all", base_no + ["--out", os.path.join(report_dir, getattr(rcfg, "no_all_cities_file", None)
                                                             or "fav_no_report_all_max.html")]),

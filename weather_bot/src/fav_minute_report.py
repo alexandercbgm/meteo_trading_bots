@@ -566,31 +566,34 @@ __PLOTLY__
 const DATA = __DATA__;
 let E = DATA.events;
 let E2 = DATA.events2 || [];
-const CITIES = [...new Set([...E, ...(DATA.alt ? DATA.alt.events : [])].map(e => e.city))].sort((a, b) => a.localeCompare(b));
+const SLOT = !!DATA.noSlot;   // режим «No самой дорогой Yes в слоте»: группы бэктеста -- DATA.slotBts[за сколько дней]
+const SLOT_GROUPS = SLOT ? Object.values(DATA.slotBts).flatMap(L => L.flatMap(b => b.r)) : [];
+const CITIES = [...new Set([...E, ...(DATA.alt ? DATA.alt.events : [])].map(e => e.city).concat(SLOT_GROUPS.map(g => g.c)))].sort((a, b) => a.localeCompare(b));
 const NO = !!DATA.noMode;   // режим «ставки No»: при входе фаворита Yes в диапазон покупаем No этой корзины
 const PRE = DATA.preselect ? new Set(DATA.preselect) : null;   // предвыбранные города (убыточные на Yes)
 const sel = new Set(PRE ? CITIES.filter(c => PRE.has(c)) : CITIES);
 const state = {p1: '30', p2: '30', p3: '30', p4: '30', date: null};
 // Разделы бэктеста: по одному на час старта (DATA.bts), номера графиков 5, 6, 7, ...; у каждого свои фильтры.
-const BT = (DATA.bts || []).map((b, i) => ({k: 5 + i, i, h: b.h, p: '30', B: [], skipped: [], st: true,
+const BT = (DATA.bts || []).map((b, i) => ({k: 5 + i, i, h: b.h, p: '30', B: [], skipped: [], st: true, ahead: 0,
   rng: {lo: DATA.thr, hi: DATA.hi, nlo: DATA.noLo ?? 0, nhi: DATA.noHi ?? 100}, city: null}));
 const BT_HTML = s => `
 <div class="card">
-  <h2>${s.k}. Доходность простого бэктеста по городам при входе с ${s.h}:00</h2>
+  <h2>${s.k}. ${SLOT ? `No самой дорогой Yes в слоте ${s.h}:00` : `Доходность простого бэктеста по городам при входе с ${s.h}:00`}</h2>
   <div class="ctl">
     <label>Период: <select id="p${s.k}" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
-    <span class="rng"><span class="note">Покупаем по ask:</span>
+    ${SLOT ? `<label>Когда: <select id="w${s.k}"><option value="0" selected>в день события</option><option value="1">за 1 день</option><option value="2">за 2 дня</option></select></label>` : ''}
+    <span class="rng"><span class="note">${SLOT ? 'Цена Yes фаворита:' : 'Покупаем по ask:'}</span>
       <label>От <input type="number" id="lo${s.k}" min="0" max="100" step="1" value="${DATA.thr}"></label>
       <label>До <input type="number" id="hi${s.k}" min="0" max="100" step="1" value="${DATA.hi}"></label>
       <span class="note">¢</span></span>
-    <label title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
+    <label ${SLOT ? 'hidden' : ''} title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
       <input type="checkbox" id="st${s.k}" checked> входить на старте (${s.h}:00), если уже ≥ От</label>
   </div>
   ${NO ? `<div class="ctl"><span class="rng"><span class="note">Покупаем No по ask:</span>
       <label>От <input type="range" id="nlo${s.k}" min="0" max="100" step="1" value="${s.rng.nlo}"> <b id="nlov${s.k}">${s.rng.nlo}</b>¢</label>
       <label>До <input type="range" id="nhi${s.k}" min="0" max="100" step="1" value="${s.rng.nhi}"> <b id="nhiv${s.k}">${s.rng.nhi}</b>¢</label></span></div>` : ''}
-  ${NO ? `<p class="note"><b>Ставка No.</b> Момент входа и фаворит — как в отчёте бота: корзина, первой начиная с ${s.h}:00 достигшая цены Yes «От»; если её ask Yes в этот момент не выше «До», а ask No этой же корзины в ту же минуту в диапазоне бегунков, покупаем No по этому ask. No выигрывает, если фаворит промахнулся: +(100 − цена No), иначе −цена No. Ниже везде «выигрыш» — выигрыш ставки No.</p>` : ''}
-  <p class="note">Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой начиная с ${s.h}:00 достигшая цены От (любое значение): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к ${s.h}:00 корзина уже стоит ≥ От, входим по первой доступной цене в ${s.h}:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — под общей кривой откроется кривая бэктеста по этому городу.</p>
+  ${SLOT ? `<p class="note"><b>Стратегия.</b> В ${s.h}:00 по местному времени (первый снимок в пределах ${DATA.slotWindow || 30} минут) в выбранный день — в день события, за 1 день или за 2 дня до него — берём самую дорогую по ask корзину Yes события и, если её ask Yes в диапазоне «Цена Yes фаворита», а ask No этой корзины в диапазоне бегунков, покупаем No по ask. Дни, где две корзины стоят одинаково дорого, пропускаем. No выигрывает, если эта корзина не сыграла: +(100 − цена No), иначе −цена No. Ниже «выигрыш» — выигрыш ставки No. Цены «за 1 и 2 дня» снимаются с 16.12.2026. Нажмите на столбец города — под общей кривой откроется кривая по этому городу.</p>` : NO ? `<p class="note"><b>Ставка No.</b> Момент входа и фаворит — как в отчёте бота: корзина, первой начиная с ${s.h}:00 достигшая цены Yes «От»; если её ask Yes в этот момент не выше «До», а ask No этой же корзины в ту же минуту в диапазоне бегунков, покупаем No по этому ask. No выигрывает, если фаворит промахнулся: +(100 − цена No), иначе −цена No. Ниже везде «выигрыш» — выигрыш ставки No.</p>` : ''}
+  <p class="note" ${SLOT ? 'hidden' : ''}>Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой начиная с ${s.h}:00 достигшая цены От (любое значение): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к ${s.h}:00 корзина уже стоит ≥ От, входим по первой доступной цене в ${s.h}:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — под общей кривой откроется кривая бэктеста по этому городу.</p>
   <div id="pst${s.k}" class="stats"></div>
   <div id="c${s.k}p" class="plot" style="height:320px"></div>
   <p class="note" id="note${s.k}p"></p>
@@ -608,7 +611,8 @@ document.getElementById('btcards').innerHTML = BT.map(BT_HTML).join('');
 const btLive = s => !NO && s.h === DATA.startHour && (DATA.onlyBacktest || LIVE.length > 0);
 const cfg = {displaylogo: false, responsive: true};
 const dayNum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
-let MAXD = DATA.events.length ? dayNum(DATA.maxDate) : 0;
+if (SLOT) DATA.maxDate = SLOT_GROUPS.map(g => g.d).sort().pop() || '';
+let MAXD = (DATA.events.length || SLOT_GROUPS.length) ? dayNum(DATA.maxDate) : 0;
 // период: '30' -- последние 30 дней, 'YYYY-MM' -- календарный месяц, '180' -- последние 6 месяцев, 'date' -- всё
 const inP = (e, p) => p === '30' ? dayNum(e.d) > MAXD - 30 : p === '180' ? dayNum(e.d) > MAXD - 183
   : /^\d{4}-\d{2}$/.test(p) ? e.d.startsWith(p) : true;
@@ -848,7 +852,7 @@ const bound = {};
 function btBuild(G, lo, allowStart) {
   const evs = [], skipped = [];
   for (const g of G) {
-    const r = g.r.find(x => x[2] >= lo);
+    const r = SLOT ? g.r[0] : g.r.find(x => x[2] >= lo);   // в режиме слота цена Yes проверяется в inRng
     if (!r) continue;
     if (r[4] && !allowStart) { skipped.push({d: g.d, city: g.c}); continue; }
     evs.push({d: g.d, city: g.c, t: hhmm(r[0]), fav: g.l[r[1]], favp: r[2], res: g.s[r[1]], ip: !!r[3], start: !!r[4], nop: r[5] ?? null});
@@ -886,8 +890,8 @@ function backtestBars(o) {
     bound[o.plot] = true;
   }
   const n = rows.reduce((s, r) => s + r.n, 0), tot = rows.reduce((s, r) => s + r.pnl, 0), w = rows.reduce((s, r) => s + r.wins, 0);
-  document.getElementById(o.note).textContent = `Бэктест (вход с ${o.hour}:00): в момент входа смотрим ask Yes фаворита (цены между замерами линейно интерполированы по минутам: ${DATA.interp ? 'да' : 'нет'}) и ${NO ? `покупаем ${CT} No этой корзины по ask No, если ask Yes от ${o.r.lo}¢ до ${o.r.hi}¢, а ask No от ${o.r.nlo}¢ до ${o.r.nhi}¢ включительно; No выигрывает при промахе фаворита: +(100 − цена No), иначе −цена No` : `покупаем ${CT} по этому ask, только если он от ${o.r.lo}¢ до ${o.r.hi}¢ включительно; выигрыш +(100 − цена), проигрыш −цена`}, комиссия $${fee()} за сделку. Итого по выбранным: ${n} сделок, ${w} выигрышей (${n ? Math.round(100 * w / n) : 0}%), результат ${money(tot)}. Пропущено по цене (ask${NO ? ' Yes или No' : ''} вне диапазона): ${skipped} из ${base.length}. Города по убыванию результата.` +
-    (o.allowStart
+  document.getElementById(o.note).textContent = (SLOT ? `Слот ${o.hour}:00, ${['в день события', 'за 1 день до события', 'за 2 дня до события'][o.ahead]}: самая дорогая Yes в слоте; ` : `Бэктест (вход с ${o.hour}:00): в момент входа смотрим ask Yes фаворита (цены между замерами линейно интерполированы по минутам: ${DATA.interp ? 'да' : 'нет'}) и `) + `${NO ? `покупаем ${CT} No этой корзины по ask No, если ask Yes от ${o.r.lo}¢ до ${o.r.hi}¢, а ask No от ${o.r.nlo}¢ до ${o.r.nhi}¢ включительно; No выигрывает при промахе фаворита: +(100 − цена No), иначе −цена No` : `покупаем ${CT} по этому ask, только если он от ${o.r.lo}¢ до ${o.r.hi}¢ включительно; выигрыш +(100 − цена), проигрыш −цена`}, комиссия $${fee()} за сделку. Итого по выбранным: ${n} сделок, ${w} выигрышей (${n ? Math.round(100 * w / n) : 0}%), результат ${money(tot)}. Пропущено по цене (ask${NO ? ' Yes или No' : ''} вне диапазона): ${skipped} из ${base.length}. Города по убыванию результата.` +
+    (SLOT ? '' : o.allowStart
       ? ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, входим по первой доступной цене в ${o.hour}:00 (таких входов среди учтённых: ${base.filter(e => e.start && inRng(e, o.r)).length}).`
       : ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, не покупаем (галочка снята): ${(o.skipped || []).filter(e => sel.has(e.city) && inP(e, o.p)).length}.`) +
     (o.live ? (live.length
@@ -907,7 +911,7 @@ function cumSeries(items, dateOf, pnlOf, startDate) {
 function portfolioCurve(k, evs, live, hour) {
   const el = document.getElementById(`c${k}p`), note = document.getElementById(`note${k}p`), stDiv = document.getElementById(`pst${k}`);
   if (!el) return;
-  stDiv.innerHTML = statsRow(`Бэктест (все выбранные города, с ${hour}:00)`, btS(evs), true) + (live.length ? statsRow('Факт', liveS(live), true) : '');
+  stDiv.innerHTML = statsRow(`Бэктест (все выбранные города, ${SLOT ? 'в слоте' : 'с'} ${hour}:00)`, btS(evs), true) + (live.length ? statsRow('Факт', liveS(live), true) : '');
   const first = [...evs.map(e => e.d), ...live.map(t => t.d)].sort()[0];
   if (!first) { Plotly.purge(el); note.textContent = 'Нет сделок за период.'; return; }
   const start = dayStr(dayNum(first) - 1);
@@ -954,13 +958,13 @@ function drawCurve(ids, c, pnl, ok, label) {
 }
 function renderBtCurve(s) {   // кривая города в разделе бэктеста s
   if (!drawCurve({panel: `bt${s.k}`, title: `bttitle${s.k}`, note: `btnote${s.k}`, stats: `btstats${s.k}`, plot: `c${s.k}b`,
-    name: `Бэктест с ${s.h}:00`, src: s.B, p: s.p, live: btLive(s)},
+    name: SLOT ? `No в слоте ${s.h}:00 (${['в день события', 'за 1 день', 'за 2 дня'][s.ahead]})` : `Бэктест с ${s.h}:00`, src: s.B, p: s.p, live: btLive(s)},
     s.city, pnlE, e => e.res !== null && inRng(e, s.rng), favLabel)) s.city = null;
 }
 function chartBt(s) {
-  const B = btBuild(DATA.bts[s.i].r || [], s.rng.lo, s.st);
+  const B = btBuild((SLOT ? DATA.slotBts[s.ahead][s.i].r : DATA.bts[s.i].r) || [], s.rng.lo, s.st);
   s.B = B.evs;
-  backtestBars({src: B.evs, skipped: B.skipped, p: s.p, r: s.rng, plot: `c${s.k}`, note: `note${s.k}`, hour: s.h, allowStart: s.st, live: btLive(s),
+  backtestBars({src: B.evs, skipped: B.skipped, p: s.p, r: s.rng, plot: `c${s.k}`, note: `note${s.k}`, hour: s.h, allowStart: s.st, ahead: s.ahead, live: btLive(s),
     onClick: c => { s.city = c; renderBtCurve(s); }, after: () => renderBtCurve(s)});
 }
 
@@ -1006,6 +1010,7 @@ BT.forEach(s => {
   const per = document.getElementById(`p${s.k}`);
   addMonths(per);
   per.onchange = () => { s.p = per.value; per.blur(); chartBt(s); };
+  if (SLOT) { const w = document.getElementById(`w${s.k}`); w.onchange = () => { s.ahead = +w.value; w.blur(); chartBt(s); }; }
   const st = document.getElementById(`st${s.k}`);
   st.onchange = () => { s.st = st.checked; chartBt(s); };
   [['lo', 'lo'], ['hi', 'hi']].forEach(([pre, f]) => {
@@ -1036,7 +1041,9 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') stepDate(-1); else if (e.key === 'ArrowRight') stepDate(1);
 });
 if (DATA.onlyBacktest) document.querySelectorAll('[data-full]').forEach(el => el.remove());
-const setSummary = () => { document.getElementById('summary').textContent = E.length
+const setSummary = () => { document.getElementById('summary').textContent = SLOT
+  ? `Города: ${CITIES.length}, события ${SLOT_GROUPS.map(g => g.d).sort()[0] || '—'} … ${DATA.maxDate || '—'}. Цены — ask из CLOB: в день события — минутные снимки, за 1 и 2 дня — снимки «заранее». Итоги — факт Polymarket.`
+  : E.length
   ? `События: ${E.length}, города: ${CITIES.length}, даты: ${E[0].d} … ${DATA.maxDate}. Фаворит = корзина, которая первой за день достигла ${DATA.thr}¢ (слоты с ${DATA.startHour}:00 по местному времени). Цены — ask из CLOB${DATA.interp ? ', между замерами линейно интерполированы по минутам (момент входа может быть интерполированным).' : ' (без интерполяции).'}`
   : 'Событий не найдено.'; };
 setSummary();
@@ -1057,6 +1064,73 @@ renderAll();
 """
 
 
+SLOT_WINDOW_MIN = 30   # режим --no-slot: снимок слота -- первый в пределах стольких минут после HH:00
+
+
+def process_slots(a, win):
+    """Режим --no-slot: в слот h:00 (местное время дня съёмки) берём самую дорогую корзину Yes события и покупаем её No.
+    Сегодня (k=0) -- минутные цены (--clob-dir), за 1 и 2 дня (k=1, 2) -- цены «заранее» (--ahead-dir).
+    Возвращает {k: [{h, r: [группа, ...]}]}; группа в формате бэктеста: {d, c, l: [метка], s: [итог], r: [[минута, 0,
+    ask Yes, 0, 0, ask No]]}. Ничьи (две корзины с одинаковой ценой) пропускаем."""
+    only = set(a.cities.split(",")) if a.cities else None
+    starts = [int(h * 60) for h in a.bt_hours]
+    want = {m for st in starts for m in range(st, st + SLOT_WINDOW_MIN)}
+    srcs = [(0, data_files(a.clob_dir))] + [(k, data_files(a.ahead_dir)) for k in (1, 2)]
+    out, diag = {}, {}
+    for k, files in srcs:
+        snaps = {}   # (дата события, icao) -> {минута: {корзина: (ask_yes, ask_no)}}
+        city_of = {}
+        for path in files:
+            with open_text(path) as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                        if int(r.get("days_ahead", 0) or 0) != k:
+                            continue
+                        mnt = slot_to_min(str(r["snapshot_slot"])[:5])
+                        if mnt not in want:
+                            continue
+                        day, ic = norm1(r["date"]), r["icao"]
+                        ay = r.get("ask_yes")
+                        an = r.get("ask_no")
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    if day is None or ay is None or (a.since and day < a.since) or (only and ic not in only):
+                        continue
+                    city_of[ic] = r.get("city") or ic
+                    snaps.setdefault((day, ic), {}).setdefault(mnt, {})[str(r["bucket"])] = (float(ay), None if an is None else float(an))
+        dg = dict(groups=0, no_snapshot=0, tie=0, unresolved=0)
+        res_list = []
+        for st in starts:
+            groups = []
+            for (day, ic), by_min in sorted(snaps.items()):
+                mins = [m for m in sorted(by_min) if st <= m < st + SLOT_WINDOW_MIN]
+                if not mins:
+                    dg["no_snapshot"] += 1
+                    continue
+                bk = by_min[mins[0]]
+                scale = 100.0 if max(v[0] for v in bk.values()) <= 1.0 else 1.0
+                best = max(v[0] for v in bk.values())
+                tops = [b for b, v in bk.items() if v[0] == best]
+                dg["groups"] += 1
+                if len(tops) > 1:
+                    dg["tie"] += 1
+                    continue
+                fav = tops[0]
+                buckets = sorted({sig(b) for b in bk}, key=order_key)
+                res = calc_res(win.get((day, ic)), sig(fav), buckets)[0]
+                if res is None:
+                    dg["unresolved"] += 1
+                no = bk[fav][1]
+                groups.append(dict(d=day, c=str(city_of[ic]), l=[fav], s=[res],
+                                   r=[[tnum(mins[0]), 0, fnum(best * scale), 0, 0, fnum(no * scale) if no is not None else None]]))
+            res_list.append(dict(h=int(st // 60) if st % 60 == 0 else st / 60, r=groups))
+        out[k] = res_list
+        diag[k] = dg
+        print(f"--no-slot, за {k} дн.: файлов {len(files)}, город-дней {len(snaps)}, по слотам {dg}")
+    return out
+
+
 def yes_city_pnl(groups, lo, hi, lot, fee):
     """P&L ставки Yes на фаворита по городам (как btBuild/pnlE в отчёте, входы на старте разрешены)."""
     out = {}
@@ -1072,7 +1146,7 @@ def yes_city_pnl(groups, lo, hi, lot, fee):
     return out
 
 
-def build_html(events, events2, a, bt_list=(), live=(), alt=None):
+def build_html(events, events2, a, bt_list=(), live=(), alt=None, slot_bts=None):
     try:
         from plotly.offline import get_plotlyjs
         plotly_tag = "<script>" + get_plotlyjs() + "</script>"
@@ -1096,6 +1170,9 @@ def build_html(events, events2, a, bt_list=(), live=(), alt=None):
         live=list(live),
         alt=alt,
         noMode=bool(a.no_bets),
+        noSlot=bool(slot_bts),
+        slotWindow=SLOT_WINDOW_MIN,
+        slotBts={str(k): v for k, v in (slot_bts or {}).items()},
         noLo=a.no_lo,
         noHi=a.no_hi,
         preselect=getattr(a, "preselect", None),
@@ -1103,6 +1180,8 @@ def build_html(events, events2, a, bt_list=(), live=(), alt=None):
     )
     thr_txt = str(int(a.thr)) if float(a.thr).is_integer() else str(a.thr)
     hi_txt = str(int(a.hi)) if float(a.hi).is_integer() else str(a.hi)
+    if slot_bts and not a.title:
+        a.title = f"No на самую дорогую Yes в слоте ({a.kind})" + (" — города бота" if a.cities else "")
     if a.no_bets and not a.title:
         a.title = f"Ставки No на фаворита {a.kind}: Yes {thr_txt}–{hi_txt}¢" + (" — города бота" if a.cities else "")
     title = a.title or (f"Бот «Фаворит {a.kind}»: бэктест {thr_txt}–{hi_txt}¢ с 00:00" if a.only_backtest
@@ -1155,6 +1234,10 @@ def main():
                     help="разовый отчёт по ставкам No: при входе фаворита Yes в диапазон покупаем No его корзины (только бэктест)")
     ap.add_argument("--no-lo", type=float, default=0.0, help="бегунок «No от» по умолчанию, центов")
     ap.add_argument("--no-hi", type=float, default=100.0, help="бегунок «No до» по умолчанию, центов")
+    ap.add_argument("--no-slot", action="store_true",
+                    help="с --no-bets: в слот каждого раздела (--bt-hours) покупаем No самой дорогой Yes; в отчёте выбор "
+                         "«сегодня / за 1 день / за 2 дня» (цены «заранее» -- из --ahead-dir)")
+    ap.add_argument("--ahead-dir", default="", help="папка цен «заранее» (по умолчанию <clob-dir>_ahead)")
     ap.add_argument("--preselect-losers", action="store_true",
                     help="предвыбрать города, убыточные на ставке Yes (бэктест с интерполяцией, вход с --losers-hour, "
                          "диапазон --lo/--hi, весь период)")
@@ -1172,6 +1255,16 @@ def main():
 
     win, n_gm = load_gamma_monthly(a.data, a.facts_dir)
     print(f"Итоги Polymarket (месячные файлы gamma): файлов {n_gm}, исходов {len(win)}\n")
+    if a.no_slot:
+        a.no_bets = a.only_backtest = True
+        a.ahead_dir = a.ahead_dir or a.clob_dir.rstrip("/") + "_ahead"
+        slot_bts = process_slots(a, win)
+        out = a.out or os.path.join(a.data, "reports", "fav_no_slot_report.html")
+        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(build_html([], [], a, slot_bts[0], [], None, slot_bts))
+        print(f"\nОтчёт: {out}")
+        return
     events, events2, diag, diag2, cov, bt_list = process_clob(a.data, win, a)
     alt = None
     if a.interp_toggle:  # второй проход с противоположной интерполяцией -- для переключателя в отчёте
