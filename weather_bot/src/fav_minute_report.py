@@ -1104,7 +1104,7 @@ def build_html(events, events2, a, bt_list=(), live=(), alt=None):
     thr_txt = str(int(a.thr)) if float(a.thr).is_integer() else str(a.thr)
     hi_txt = str(int(a.hi)) if float(a.hi).is_integer() else str(a.hi)
     if a.no_bets and not a.title:
-        a.title = f"Ставки No на фаворита {a.kind}: Yes {thr_txt}–{hi_txt}¢"
+        a.title = f"Ставки No на фаворита {a.kind}: Yes {thr_txt}–{hi_txt}¢" + (" — города бота" if a.cities else "")
     title = a.title or (f"Бот «Фаворит {a.kind}»: бэктест {thr_txt}–{hi_txt}¢ с 00:00" if a.only_backtest
                         else f"Фаворит {a.kind} дорожает до {thr_txt}¢ (минутные цены)")
     return (HTML.replace("__PLOTLY__", plotly_tag)

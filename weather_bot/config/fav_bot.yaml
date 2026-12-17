@@ -41,3 +41,10 @@ reports:
   bot_file: "fav_minute_report_bot_max.html"
   all_cities_file_min: "fav_minute_report_all_min.html"   # то же по рынкам min
   bot_file_min: "fav_minute_report_bot_min.html"
+  no_enabled: true              # отчёты стратегии No: фаворит Yes в диапазоне -> покупаем No его корзины
+  no_yes_lo: 73                 # диапазон цены Yes фаворита по умолчанию (в отчёте меняется)
+  no_yes_hi: 80
+  no_lo: 0                      # диапазон цены No по умолчанию (бегунки в отчёте)
+  no_hi: 100
+  no_all_cities_file: "fav_no_report_all_max.html"   # все города
+  no_bot_file: "fav_no_report_bot_max.html"          # города стратегии бота

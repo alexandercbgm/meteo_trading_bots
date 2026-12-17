@@ -98,6 +98,13 @@ trades are shown in the 0:00 section.
 - `data_mining/reports/fav_minute_report_all_min.html` and `fav_minute_report_bot_min.html` —
   the same two reports for the min markets (min minute prices and min actuals; no live line,
   since min signals are not traded). They are built only once min data exists.
+- `data_mining/reports/fav_no_report_all_max.html` and `fav_no_report_bot_max.html` (all cities /
+  strategy cities) — the **No strategy** backtest (`--no-bets`) on the max minute prices: when the
+  Yes favourite first reaches the Yes range, buy No of that bucket at its ask if the ask is in the
+  No range; No wins when the favourite misses. Each section has its own Yes range and No sliders
+  (defaults `reports.no_yes_lo/no_yes_hi`, falling back to the bot's range, and
+  `no_lo/no_hi` = 0–100); `reports.no_enabled: false` turns them off. No live line: the bot
+  does not trade No.
 
 The same script also rebuilds the original `fav75_report.py` study on the old 15-minute
 prices (`data_mining/polymarket_clob/`), with all the improvements above:

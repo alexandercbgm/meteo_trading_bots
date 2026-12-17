@@ -378,6 +378,23 @@ class FavBot:
                                         "--out", os.path.join(report_dir, getattr(rcfg, "bot_file_min", None)
                                                               or "fav_minute_report_bot_min.html")]),
             ]
+        if getattr(rcfg, "no_enabled", True):
+            # стратегия No: фаворит Yes дошёл до диапазона Yes -- покупаем No его корзины, если ask No в своём диапазоне
+            # (диапазоны -- значения по умолчанию, в отчёте они меняются)
+            def num(name, default):
+                v = getattr(rcfg, name, None)
+                return str(default if v is None else v)
+            base_no = common + ["--clob-dir", self.fb.minute_miner.output_dir, "--kind", "max", "--no-bets",
+                                "--no-lo", num("no_lo", 0), "--no-hi", num("no_hi", 100)]
+            base_no[base_no.index("--lo") + 1] = num("no_yes_lo", self.monitor.low)
+            base_no[base_no.index("--hi") + 1] = num("no_yes_hi", self.monitor.high)
+            jobs += [
+                ("no_all", base_no + ["--out", os.path.join(report_dir, getattr(rcfg, "no_all_cities_file", None)
+                                                            or "fav_no_report_all_max.html")]),
+                ("no_bot", base_no + ["--cities", ",".join(self.watched),
+                                      "--out", os.path.join(report_dir, getattr(rcfg, "no_bot_file", None)
+                                                            or "fav_no_report_bot_max.html")]),
+            ]
         def run_jobs():
             self._compress_minute_data()   # до отчётов: они читают эти файлы
             for name, cmd in jobs:
