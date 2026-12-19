@@ -82,7 +82,9 @@ with a min event this month, saved to `data_mining/polymarket_gamma_min/`) and t
 another in separate processes (`src/fav_minute_report.py`, based on the `fav75_report.py`
 study, entry at the real minute price without interpolation; the fast-check prices from
 `changes/` are merged in, so the backtest sees the same 5-second prices the bot saw and
-enters at the same moment and price; `--no-changes` turns this off):
+enters at the same moment and price; `--no-changes` turns this off). When the last report is
+done, Telegram gets **"Отчёты готовы"** (`#Report_Summary`): finish time in UTC and every file with its
+build time, or a red mark if it failed:
 
 Both reports have a backtest section per start hour (`reports.bt_hours`, default 0, 6 and 12
 local time), each with its own filters, portfolio curve, stats and city curves; the bot's real

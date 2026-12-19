@@ -396,16 +396,32 @@ class FavBot:
                                                             or "fav_no_report_bot_max.html")]),
             ]
         def run_jobs():
+            t_all = time.time()
             self._compress_minute_data()   # до отчётов: они читают эти файлы
+            done = []   # (файл, секунд, код возврата) -- для итогового сообщения
             for name, cmd in jobs:
                 self.logger.info(f"📊 Строю отчёт ({name}): {' '.join(cmd)}")
-                with open(os.path.join(log_dir, f"fav_report_{name}.log"), "w", encoding="utf-8") as log:
-                    code = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=os.getcwd()).returncode
+                t0 = time.time()
+                try:
+                    with open(os.path.join(log_dir, f"fav_report_{name}.log"), "w", encoding="utf-8") as log:
+                        code = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=os.getcwd()).returncode
+                except Exception as e:
+                    self.logger.error(f"⚠️ Отчёт ({name}) не запустился: {e}")
+                    code = -1
+                out = os.path.basename(cmd[cmd.index("--out") + 1]) if "--out" in cmd else name
+                done.append((out, time.time() - t0, code))
                 if code != 0:
                     self.logger.error(f"⚠️ Отчёт ({name}) не построен, код {code} -- см. logs/reports/fav_report_{name}.log")
                     self.telegram.send_message(f"🔴 <b>Отчёт ({name}) не построен</b>, код {code} -- см. logs/reports/fav_report_{name}.log")
                 else:
                     self.logger.info(f"📊 Отчёт ({name}) готов")
+            ok = sum(1 for _, _, c in done if c == 0)
+            lines = [f"{'✅' if c == 0 else '🔴'} {f} ({sec / 60:.1f} мин)" for f, sec, c in done]
+            head = "📊 <b>Отчёты готовы</b>" if ok == len(done) else f"📊 <b>Отчёты: готово {ok} из {len(done)}</b>"
+            self._safe("Ошибка сообщения об отчётах", lambda: self.telegram.send_message(
+                f"{head} #Report_Summary\n"
+                f"Закончено {datetime.now(ZoneInfo('UTC')).strftime('%H:%M')} UTC, всего {(time.time() - t_all) / 60:.0f} мин\n"
+                + "\n".join(lines)))
 
         threading.Thread(target=run_jobs, daemon=True, name="fav-reports").start()
 
