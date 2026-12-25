@@ -104,7 +104,10 @@ trades are shown in the 0:00 section.
   strategy cities) — the **No strategy** backtest (`--no-bets --no-slot`): in the slot of each
   section (0:00, 6:00, 12:00 local; first snapshot within 30 minutes) take the bucket chosen in
   "Корзина" (the most expensive, 2nd or 3rd by Yes ask) and buy its No at the ask, if the Yes ask
-  and the No ask are in their ranges (sliders, Yes left of No).
+  and the No ask are in their ranges (sliders, Yes left of No). "Пара соседних" takes the most
+  expensive bucket and its pricier temperature neighbour: Yes on both (wins if either one hits) or
+  No on both (+200 − cost if neither hits, +100 − cost if one does); the cost is the sum of the two
+  asks and the fee is charged for two contracts.
   "When" in each section picks the day: the event day (minute prices) or 1 / 2 days before
   (the `_ahead` prices, collected since 16.12.2026). A day where the chosen bucket ties with a
   neighbour by Yes price is skipped. Defaults:
