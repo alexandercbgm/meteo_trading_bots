@@ -108,6 +108,9 @@ trades are shown in the 0:00 section.
   expensive bucket and its pricier temperature neighbour: Yes on both (wins if either one hits) or
   No on both (+200 − cost if neither hits, +100 − cost if one does); the cost is the sum of the two
   asks and the fee is charged for two contracts.
+  "Три самые дорогие Yes" buys Yes on the top three buckets when their summed ask is within the
+  second row of sliders (relabelled "Сумма трёх Yes"); wins +(100 − sum) if one of them hits,
+  fee for three contracts; a day where the 3rd and 4th buckets tie is skipped.
   "When" in each section picks the day: the event day (minute prices) or 1 / 2 days before
   (the `_ahead` prices, collected since 16.12.2026). A day where the chosen bucket ties with a
   neighbour by Yes price is skipped. Defaults:

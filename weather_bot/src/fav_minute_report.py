@@ -575,7 +575,8 @@ const sel = new Set(PRE ? CITIES.filter(c => PRE.has(c)) : CITIES);
 const state = {p1: '30', p2: '30', p3: '30', p4: '30', date: null};
 // Разделы бэктеста: по одному на час старта (DATA.bts), номера графиков 5, 6, 7, ...; у каждого свои фильтры.
 // режим слота: какую корзину берём (0-2 -- место по ask Yes, 3-4 -- пара соседних: самая дорогая + её более дорогой сосед)
-const RANK_TXT = ['самая дорогая Yes', '2-я по цене Yes', '3-я по цене Yes', 'пара соседних: Yes на обе', 'пара соседних: No на обе'];
+const RANK_TXT = ['самая дорогая Yes', '2-я по цене Yes', '3-я по цене Yes', 'пара соседних: Yes на обе', 'пара соседних: No на обе',
+  'три самые дорогие Yes'];   // 5 -- Yes на три самые дорогие корзины, сумма их ask -- в диапазоне второй строки бегунков
 const BT = (DATA.bts || []).map((b, i) => ({k: 5 + i, i, h: b.h, p: '30', B: [], skipped: [], st: true, ahead: 0, rank: 0, ties: 0,
   rng: {lo: DATA.thr, hi: DATA.hi, nlo: DATA.noLo ?? 0, nhi: DATA.noHi ?? 100}, city: null}));
 const BT_HTML = s => `
@@ -595,10 +596,10 @@ const BT_HTML = s => `
   ${NO ? `<div class="ctl"><span class="rng"><span class="note">Цена Yes${SLOT ? ' корзины' : ' фаворита'}:</span>
       <label>От <input type="range" id="lo${s.k}" min="0" max="100" step="1" value="${DATA.thr}"> <b id="lov${s.k}">${DATA.thr}</b>¢</label>
       <label>До <input type="range" id="hi${s.k}" min="0" max="100" step="1" value="${DATA.hi}"> <b id="hiv${s.k}">${DATA.hi}</b>¢</label></span>
-    <span class="rng"><span class="note">Покупаем No по ask:</span>
+    <span class="rng"><span class="note" id="nlbl${s.k}">Покупаем No по ask:</span>
       <label>От <input type="range" id="nlo${s.k}" min="0" max="100" step="1" value="${s.rng.nlo}"> <b id="nlov${s.k}">${s.rng.nlo}</b>¢</label>
       <label>До <input type="range" id="nhi${s.k}" min="0" max="100" step="1" value="${s.rng.nhi}"> <b id="nhiv${s.k}">${s.rng.nhi}</b>¢</label></span></div>` : ''}
-  ${SLOT ? `<p class="note"><b>Стратегия.</b> В ${s.h}:00 по местному времени (первый снимок в пределах ${DATA.slotWindow || 30} минут) в выбранный день — в день события, за 1 день или за 2 дня до него — берём корзину события, выбранную в поле «Корзина» (самая дорогая, 2-я или 3-я по ask Yes; или пару соседних — самую дорогую и её более дорогого соседа по температуре, Yes на обе или No на обе — тогда цена сделки — сумма двух ask и комиссия за два контракта), и, если её ask Yes в диапазоне «Цена Yes корзины», а ask No в диапазоне «Покупаем No», покупаем No по ask. Если у соседней по цене корзины такой же ask Yes (ничья — непонятно, какая из них 1-я или 2-я), день пропускаем. No выигрывает, если эта корзина не сыграла: +(100 − цена No), иначе −цена No. Ниже «выигрыш» — выигрыш ставки No; «серия промахов» — подряд сыгравшие корзины, т. е. проигрыши No. Цены «за 1 и 2 дня» снимаются с 16.12.2026. Нажмите на столбец города — под общей кривой откроется кривая по этому городу.</p>` : NO ? `<p class="note"><b>Ставка No.</b> Момент входа и фаворит — как в отчёте бота: корзина, первой начиная с ${s.h}:00 достигшая цены Yes «От»; если её ask Yes в этот момент не выше «До», а ask No этой же корзины в ту же минуту в диапазоне бегунков, покупаем No по этому ask. No выигрывает, если фаворит промахнулся: +(100 − цена No), иначе −цена No. Ниже везде «выигрыш» — выигрыш ставки No.</p>` : ''}
+  ${SLOT ? `<p class="note"><b>Стратегия.</b> В ${s.h}:00 по местному времени (первый снимок в пределах ${DATA.slotWindow || 30} минут) в выбранный день — в день события, за 1 день или за 2 дня до него — берём корзину события, выбранную в поле «Корзина» (самая дорогая, 2-я или 3-я по ask Yes; или пару соседних — самую дорогую и её более дорогого соседа по температуре, Yes на обе или No на обе — тогда цена сделки — сумма двух ask и комиссия за два контракта; или Yes на три самые дорогие — тогда вторая строка бегунков ограничивает сумму трёх ask), и, если её ask Yes в диапазоне «Цена Yes корзины», а ask No в диапазоне «Покупаем No», покупаем No по ask. Если у соседней по цене корзины такой же ask Yes (ничья — непонятно, какая из них 1-я или 2-я), день пропускаем. No выигрывает, если эта корзина не сыграла: +(100 − цена No), иначе −цена No. Ниже «выигрыш» — выигрыш ставки No; «серия промахов» — подряд сыгравшие корзины, т. е. проигрыши No. Цены «за 1 и 2 дня» снимаются с 16.12.2026. Нажмите на столбец города — под общей кривой откроется кривая по этому городу.</p>` : NO ? `<p class="note"><b>Ставка No.</b> Момент входа и фаворит — как в отчёте бота: корзина, первой начиная с ${s.h}:00 достигшая цены Yes «От»; если её ask Yes в этот момент не выше «До», а ask No этой же корзины в ту же минуту в диапазоне бегунков, покупаем No по этому ask. No выигрывает, если фаворит промахнулся: +(100 − цена No), иначе −цена No. Ниже везде «выигрыш» — выигрыш ставки No.</p>` : ''}
   <p class="note" ${SLOT ? 'hidden' : ''}>Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой начиная с ${s.h}:00 достигшая цены От (любое значение): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к ${s.h}:00 корзина уже стоит ≥ От, входим по первой доступной цене в ${s.h}:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — под общей кривой откроется кривая бэктеста по этому городу.</p>
   <div id="pst${s.k}" class="stats"></div>
   <div id="c${s.k}p" class="plot" style="height:320px"></div>
@@ -806,7 +807,7 @@ const fee = () => DATA.fee || 0;
 // пара соседних корзин (e.pair = 'yes' | 'no'): два контракта, e.cost -- их общая цена, e.pp -- результат в центах до комиссии
 const PX = e => e.pair ? e.cost : NO ? e.nop : e.favp;       // цена покупки: ask Yes фаворита или ask No его корзины
 const WIN = e => e.pair ? e.win : NO ? (e.res !== null && e.res !== 'hit') : e.res === 'hit';   // выигрыш нашей ставки
-const pnlE = e => e.pair ? (e.pp / 100 - 2 * fee()) * LOT
+const pnlE = e => e.pair ? (e.pp / 100 - (e.legs || 2) * fee()) * LOT
   : ((WIN(e) ? (100 - PX(e)) : -PX(e)) / 100 - fee()) * LOT;   // покупка всегда по фактическому ask
 
 /* Показатели как в старых отчётах: сделки, баланс, P&L, макс. просадка (по балансу на конец дня, от пика). */
@@ -845,7 +846,7 @@ const btS = evs => btStats(evs, e => e.d, pnlE, WIN, e => e.city);
 const liveS = live => btStats(live, t => t.d, liveC, t => t.hit, t => t.c);
 const okNo = (x, r) => x !== null && x !== undefined && x >= r.nlo && x <= r.nhi;
 const inRng = (e, r) => e.favp !== null && e.favp >= r.lo && e.favp <= r.hi &&   // дешевле От / дороже До — не покупаем
-  (e.pair === 'yes' ? e.yes2 !== null : (!NO || (okNo(e.nop, r) && (e.pair !== 'no' || okNo(e.nop2, r)))));
+  (e.pair === 'yes3' ? e.cost >= r.nlo && e.cost <= r.nhi : e.pair === 'yes' ? e.yes2 !== null : (!NO || (okNo(e.nop, r) && (e.pair !== 'no' || okNo(e.nop2, r)))));
 const r2 = x => Math.round(x * 100) / 100;
 const money = x => (x >= 0 ? '+' : '−') + '$' + Math.abs(x).toFixed(2);
 const dayStr = n => new Date(n * 864e5).toISOString().slice(0, 10);
@@ -853,7 +854,9 @@ const hhmm = m => {  // минуты от полуночи; дробные (ча
   const t = Math.round(m * 60), h = Math.floor(t / 3600), mi = Math.floor(t / 60) % 60, se = t % 60;
   return String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0') + (se ? ':' + String(se).padStart(2, '0') : '');
 };
-const favLabel = e => e.pair ? `корзины ${e.fav} в ${e.t}: Yes ${e.favp}¢ и ${e.yes2}¢, No ${e.nop ?? '—'}¢ и ${e.nop2 ?? '—'}¢<br>` +
+const favLabel = e => e.pair === 'yes3' ? `корзины ${e.fav} в ${e.t}: Yes ${e.prices.join('¢, ')}¢<br>` +
+    `покупка Yes на три за ${e.cost}¢, ${e.hits ? 'одна сыграла' : 'ни одна не сыграла'}` :
+  e.pair ? `корзины ${e.fav} в ${e.t}: Yes ${e.favp}¢ и ${e.yes2}¢, No ${e.nop ?? '—'}¢ и ${e.nop2 ?? '—'}¢<br>` +
     `покупка ${e.pair === 'yes' ? 'Yes' : 'No'} на обе за ${r2(e.cost)}¢, сыграла ${e.hits ? (e.hits === 1 ? 'одна' : 'обе') : 'ни одна'}` :
   `${SLOT ? 'корзина' : 'фаворит'} ${e.fav}: ask ${e.favp}¢ в ${e.t}${e.ip ? ' (интерполяция между замерами)' : ' (реальный замер)'}<br>` + (NO ? `покупка No по ${e.nop}¢ (${SLOT ? 'корзина' : 'фаворит'} ${e.res === 'hit' ? 'сыграла' : 'не сыграла'})` : `покупка по ${e.favp}¢`);
 const bound = {};
@@ -864,6 +867,15 @@ function btBuild(G, lo, allowStart, rank = 0) {
   const evs = [], skipped = [];
   let ties = 0;
   for (const g of G) {
+    if (SLOT && rank === 5) {   // Yes на три самые дорогие корзины
+      if (g.r.length < 3 || g.r.some(x => x[2] === null)) continue;
+      if (g.t3) { ties++; continue; }
+      const cost = g.r.reduce((a, x) => a + x[2], 0), known = g.s.every(x => x !== null);
+      const hits = g.s.filter(x => x === 'hit').length, pp = (hits ? 100 : 0) - cost;
+      evs.push({d: g.d, city: g.c, t: hhmm(g.r[0][0]), fav: g.l.join(' + '), favp: g.r[0][2], prices: g.r.map(x => x[2]),
+        nop: null, res: known ? g.s[0] : null, pair: 'yes3', legs: 3, cost: r2(cost), pp, hits, win: pp > 0, ip: false, start: false});
+      continue;
+    }
     if (SLOT && rank >= 3) {   // пара соседних корзин
       const r = g.r[0], n = g.n;
       if (!r || !n) continue;
@@ -915,7 +927,7 @@ function backtestBars(o) {
     bound[o.plot] = true;
   }
   const n = rows.reduce((s, r) => s + r.n, 0), tot = rows.reduce((s, r) => s + r.pnl, 0), w = rows.reduce((s, r) => s + r.wins, 0);
-  document.getElementById(o.note).textContent = (SLOT ? `Слот ${o.hour}:00, ${['в день события', 'за 1 день до события', 'за 2 дня до события'][o.ahead]}: ${RANK_TXT[o.rank]} в слоте (ничьих по цене пропущено: ${o.ties}); ` : `Бэктест (вход с ${o.hour}:00): в момент входа смотрим ask Yes фаворита (цены между замерами линейно интерполированы по минутам: ${DATA.interp ? 'да' : 'нет'}) и `) + `${o.rank === 3 ? `покупаем по ${CT} Yes самой дорогой корзины и её более дорогого соседа, если ask Yes самой дорогой от ${o.r.lo}¢ до ${o.r.hi}¢ (бегунки No здесь не участвуют); выигрыш, если сыграла одна из двух: +(100 − цена пары), иначе −цена пары` : o.rank === 4 ? `покупаем по ${CT} No самой дорогой корзины и её более дорогого соседа, если ask Yes самой дорогой от ${o.r.lo}¢ до ${o.r.hi}¢, а ask No обеих от ${o.r.nlo}¢ до ${o.r.nhi}¢; если не сыграла ни одна: +(200 − цена пары), если сыграла одна из двух: +(100 − цена пары) — это выигрыш, только если пара стоила меньше 100¢` : NO ? `покупаем ${CT} No этой корзины по ask No, если ask Yes от ${o.r.lo}¢ до ${o.r.hi}¢, а ask No от ${o.r.nlo}¢ до ${o.r.nhi}¢ включительно; No выигрывает, ${SLOT ? 'если корзина не сыграла' : 'при промахе фаворита'}: +(100 − цена No), иначе −цена No` : `покупаем ${CT} по этому ask, только если он от ${o.r.lo}¢ до ${o.r.hi}¢ включительно; выигрыш +(100 − цена), проигрыш −цена`}, комиссия $${fee()} за сделку. Итого по выбранным: ${n} сделок, ${w} выигрышей (${n ? Math.round(100 * w / n) : 0}%), результат ${money(tot)}. Пропущено по цене (ask${NO ? ' Yes или No' : ''} вне диапазона): ${skipped} из ${base.length}. Города по убыванию результата.` +
+  document.getElementById(o.note).textContent = (SLOT ? `Слот ${o.hour}:00, ${['в день события', 'за 1 день до события', 'за 2 дня до события'][o.ahead]}: ${RANK_TXT[o.rank]} в слоте (ничьих по цене пропущено: ${o.ties}); ` : `Бэктест (вход с ${o.hour}:00): в момент входа смотрим ask Yes фаворита (цены между замерами линейно интерполированы по минутам: ${DATA.interp ? 'да' : 'нет'}) и `) + `${o.rank === 5 ? `покупаем по ${CT} Yes трёх самых дорогих корзин, если ask Yes самой дорогой от ${o.r.lo}¢ до ${o.r.hi}¢, а сумма трёх ask от ${o.r.nlo}¢ до ${o.r.nhi}¢ (вторая строка бегунков); выигрыш, если сыграла одна из трёх: +(100 − сумма), иначе −сумма; комиссия за три контракта; день, где 3-я и 4-я корзины стоят одинаково, пропускаем` : o.rank === 3 ? `покупаем по ${CT} Yes самой дорогой корзины и её более дорогого соседа, если ask Yes самой дорогой от ${o.r.lo}¢ до ${o.r.hi}¢ (бегунки No здесь не участвуют); выигрыш, если сыграла одна из двух: +(100 − цена пары), иначе −цена пары` : o.rank === 4 ? `покупаем по ${CT} No самой дорогой корзины и её более дорогого соседа, если ask Yes самой дорогой от ${o.r.lo}¢ до ${o.r.hi}¢, а ask No обеих от ${o.r.nlo}¢ до ${o.r.nhi}¢; если не сыграла ни одна: +(200 − цена пары), если сыграла одна из двух: +(100 − цена пары) — это выигрыш, только если пара стоила меньше 100¢` : NO ? `покупаем ${CT} No этой корзины по ask No, если ask Yes от ${o.r.lo}¢ до ${o.r.hi}¢, а ask No от ${o.r.nlo}¢ до ${o.r.nhi}¢ включительно; No выигрывает, ${SLOT ? 'если корзина не сыграла' : 'при промахе фаворита'}: +(100 − цена No), иначе −цена No` : `покупаем ${CT} по этому ask, только если он от ${o.r.lo}¢ до ${o.r.hi}¢ включительно; выигрыш +(100 − цена), проигрыш −цена`}, комиссия $${fee()} за сделку. Итого по выбранным: ${n} сделок, ${w} выигрышей (${n ? Math.round(100 * w / n) : 0}%), результат ${money(tot)}. Пропущено по цене (ask${NO ? ' Yes или No' : ''} вне диапазона): ${skipped} из ${base.length}. Города по убыванию результата.` +
     (SLOT ? '' : o.allowStart
       ? ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, входим по первой доступной цене в ${o.hour}:00 (таких входов среди учтённых: ${base.filter(e => e.start && inRng(e, o.r)).length}).`
       : ` Дни, где к ${o.hour}:00 корзина уже ≥ ${o.r.lo}¢, не покупаем (галочка снята): ${(o.skipped || []).filter(e => sel.has(e.city) && inP(e, o.p)).length}.`) +
@@ -1038,7 +1050,11 @@ BT.forEach(s => {
   if (SLOT) { const w = document.getElementById(`w${s.k}`); w.onchange = () => { s.ahead = +w.value; w.blur(); chartBt(s); }; }
   const st = document.getElementById(`st${s.k}`);
   st.onchange = () => { s.st = st.checked; chartBt(s); };
-  if (SLOT) { const b = document.getElementById(`b${s.k}`); b.onchange = () => { s.rank = +b.value; b.blur(); chartBt(s); }; }
+  if (SLOT) { const b = document.getElementById(`b${s.k}`); b.onchange = () => {
+    s.rank = +b.value; b.blur();
+    document.getElementById(`nlbl${s.k}`).textContent = s.rank === 5 ? 'Сумма трёх Yes:' : 'Покупаем No по ask:';
+    chartBt(s);
+  }; }
   [['lo', 'lo'], ['hi', 'hi']].forEach(([pre, f]) => {
     const el = document.getElementById(`${pre}${s.k}`), out = document.getElementById(`${pre}v${s.k}`);
     if (out) el.oninput = () => { out.textContent = el.value; };
@@ -1157,6 +1173,8 @@ def process_slots(a, win):
                     recs.append([tnum(mins[0]), i, fnum(ay * scale), 0, 0, fnum(an * scale) if an is not None else None,
                                  1 if tie else 0])
                 g = dict(d=day, c=str(city_of[ic]), l=labs, s=rs, r=recs)
+                # три самые дорогие: набор неоднозначен, только если 3-я и 4-я корзины стоят одинаково
+                g["t3"] = 1 if len(yes_all) > SLOT_RANKS and yes_all[SLOT_RANKS - 1] == yes_all[SLOT_RANKS] else 0
                 # пара соседних корзин: самая дорогая + более дорогой из её соседей по температуре;
                 # n = [метка, итог, ask Yes, ask No, ничья] соседа (ничья -- оба соседа одной цены)
                 order = sorted(bk, key=lambda b: order_key(sig(b)))
