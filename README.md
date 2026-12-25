@@ -102,10 +102,12 @@ trades are shown in the 0:00 section.
   since min signals are not traded). They are built only once min data exists.
 - `data_mining/reports/fav_no_report_all_max.html` and `fav_no_report_bot_max.html` (all cities /
   strategy cities) — the **No strategy** backtest (`--no-bets --no-slot`): in the slot of each
-  section (0:00, 6:00, 12:00 local; first snapshot within 30 minutes) take the most expensive Yes
-  bucket of the event and buy its No at the ask, if the Yes ask and the No ask are in their ranges.
+  section (0:00, 6:00, 12:00 local; first snapshot within 30 minutes) take the bucket chosen in
+  "Корзина" (the most expensive, 2nd or 3rd by Yes ask) and buy its No at the ask, if the Yes ask
+  and the No ask are in their ranges (sliders, Yes left of No).
   "When" in each section picks the day: the event day (minute prices) or 1 / 2 days before
-  (the `_ahead` prices, collected since 16.12.2026). Ties are skipped. Defaults:
+  (the `_ahead` prices, collected since 16.12.2026). A day where the chosen bucket ties with a
+  neighbour by Yes price is skipped. Defaults:
   `reports.no_yes_lo/no_yes_hi` (0–100) and `no_lo/no_hi` (0–100); `reports.no_enabled: false`
   turns them off. No live line: the bot does not trade No.
 
