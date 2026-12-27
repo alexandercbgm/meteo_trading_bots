@@ -86,12 +86,15 @@ enters at the same moment and price; `--no-changes` turns this off). When the la
 done, Telegram gets **"Отчёты готовы"** (`#Report_Summary`): finish time in UTC and every file with its
 build time, or a red mark if it failed:
 
-Both reports have a backtest section per start hour (`reports.bt_hours`, default 0, 6 and 12
+Both reports have a backtest section per start hour (`reports.bt_hours`, default 0 and 12
 local time), each with its own filters, portfolio curve, stats and city curves; the bot's real
-trades are shown in the 0:00 section.
+trades are shown in the 0:00 section. Each section also has its own charts k.1–k.4 (next Yes and
+the favourite's No at the purchase, misses by city, miss-streak lengths, max streak by city),
+built from that section's trades and redrawn when its period, cities, From/To or "enter at start"
+change. The No reports keep their own slots (`reports.no_bt_hours`, default 0, 6 and 12).
 
-- `data_mining/reports/fav_minute_report_all_max.html` — all cities, all charts;
-- `data_mining/reports/fav_minute_report_bot_max.html` — the bot's cities, backtest only
+- `data_mining/reports/fav_minute_report_all_max.html` — all cities;
+- `data_mining/reports/fav_minute_report_bot_max.html` — the bot's cities
   (buy by ask from 00:00 within the bot's range), with the bot's real trades on top: a total
   curve "backtest vs live", orange "live" bars per city and a live line on each city's
   curve. Live results come from the trade journals (`trades_*.jsonl`, strategy set

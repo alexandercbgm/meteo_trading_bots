@@ -358,7 +358,7 @@ class FavBot:
         report_dir = self.config.paths.report_dir
         common = [sys.executable, "-m", "src.fav_minute_report", "--data", self.config.paths.data_dir,
                   "--since", str(rcfg.since),
-                  "--start-hour", "0", "--bt-hours", str(getattr(rcfg, "bt_hours", None) or "0,6,12"),
+                  "--start-hour", "0", "--bt-hours", str(getattr(rcfg, "bt_hours", None) or "0,12"),
                   "--lo", str(self.monitor.low), "--hi", str(self.monitor.high),
                   "--lot", str(self.fb.strategy.lot_size), "--start-balance", str(self.trading_engine.account_balance)]
         base = common + ["--clob-dir", self.fb.minute_miner.output_dir, "--kind", "max"]
@@ -387,6 +387,7 @@ class FavBot:
             base_no = common + ["--clob-dir", self.fb.minute_miner.output_dir, "--kind", "max", "--no-bets", "--no-slot",
                                 "--no-lo", num("no_lo", 0), "--no-hi", num("no_hi", 100)]
             base_no[base_no.index("--lo") + 1] = num("no_yes_lo", 0)
+            base_no[base_no.index("--bt-hours") + 1] = str(getattr(rcfg, "no_bt_hours", None) or "0,6,12")   # слоты отчёта No
             base_no[base_no.index("--hi") + 1] = num("no_yes_hi", 100)
             jobs += [
                 ("no_all", base_no + ["--out", os.path.join(report_dir, getattr(rcfg, "no_all_cities_file", None)

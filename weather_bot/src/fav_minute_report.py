@@ -2,7 +2,8 @@
 """
 Отчёт бота «Фаворит» (src/fav_bot.py) на минутных ценах: момент, когда ставка (корзина) ПЕРВОЙ за день достигает N¢
 (по умолчанию 75) — она и есть фаворит, цена следующей Yes в этот момент, статистика промахов фаворита и бэктесты
-покупки по ask (графики 5–6).
+покупки по ask: по разделу на каждый час старта (--bt-hours), в каждом — свои графики k.1–k.4
+(следующая Yes и No, промахи, серии промахов) по сделкам этого раздела и его фильтрам.
 
 Строится каждую ночь ботом (FavBot._start_reports) в двух вариантах: по всем городам и отчёт бота (--cities,
 --only-backtest: только бэктест, как торгует бот, с начала суток).
@@ -99,7 +100,8 @@ def group_records(piv, real, win, day, ic, pivno=None):
     """Для бэктестов с произвольным «От» (целые центы): записи города-дня — минуты, где целая часть максимального ask
     выросла. Событие для порога L = первая запись с ask >= L (первая минута, когда какая-то корзина достигла L).
     Возвращает (метки фаворитов, итоги по ним, записи); запись: [минута, индекс метки, ask, 1 если цена интерполирована,
-    1 если это первая минута сетки, ask No этой корзины в ту же минуту (None, если нет)]."""
+    1 если это первая минута сетки, ask No этой корзины в ту же минуту (None, если нет), ask следующей по цене Yes,
+    индекс её метки, 1 если она выше фаворита по температуре] (последние три -- None, если другой корзины нет)."""
     vals = piv.to_numpy(dtype=float)
     if vals.size == 0:
         return [], [], []
@@ -129,8 +131,20 @@ def group_records(piv, real, win, day, ic, pivno=None):
             li = idx_of[fav] = len(labs)
             labs.append(str(fav))
             rs.append(calc_res(ws, sig(fav), buckets)[0])
+        row = filled[i].copy()
+        row[ci] = -np.inf
+        ni = int(row.argmax())
+        nxt = nli = up = None
+        if row[ni] > -np.inf:   # следующая Yes -- вторая по цене корзина в эту минуту
+            nb = cols[ni]
+            nli = idx_of.get(nb)
+            if nli is None:
+                nli = idx_of[nb] = len(labs)
+                labs.append(str(nb))
+                rs.append(calc_res(ws, sig(nb), buckets)[0])
+            nxt, up = fnum(row[ni]), 1 if order_key(sig(nb)) > order_key(sig(fav)) else 0
         recs.append([tnum(slots[i]), li, fnum(v), 0 if realv[i, ci] else 1, 1 if i == 0 else 0,
-                     fnum(nov[i, ci]) if nov is not None else None])
+                     fnum(nov[i, ci]) if nov is not None else None, nxt, nli, up])
     return labs, rs, recs
 
 
@@ -278,7 +292,7 @@ def process_clob(data, win, a):
     start_min = min([start1, start2] + bt_starts)
     cov = dict(files=len(files), rows=0, dates=set(), icaos=set(), offs=set(), per_date={}, per_group=[])
     events, events2 = [], []
-    bts = {h: [] for h in bt_starts}  # записи для бэктестов (графики 5, 6, ...) по минуте старта
+    bts = {h: [] for h in bt_starts}  # записи для разделов бэктеста по минуте старта
     diag = dict(groups=0, no_cross=0, at_start_skipped=0, unresolved=0, win_not_in_event=0)
     diag2 = dict(groups=0, no_cross=0, at_start_skipped=0, unresolved=0, win_not_in_event=0)
     for path in files:
@@ -522,43 +536,6 @@ __PLOTLY__
   <div id="cities"></div>
 </div>
 
-<div class="card" data-full>
-  <h2>1. Следующая Yes и No фаворита в момент, когда фаворит достиг __THR__¢</h2>
-  <div class="ctl">
-    <label>Период: <select id="p1" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option><option value="date">Дата</option></select></label>
-    <span id="dnav" hidden><button id="prev" title="Предыдущая дата">◀</button> <select id="dsel"></select> <button id="next" title="Следующая дата">▶</button></span>
-  </div>
-  <div id="c1" class="plot" style="height:520px"></div>
-  <p class="note" id="note1"></p>
-</div>
-
-<div class="card" data-full>
-  <h2>2. Промахи фаворита по городам</h2>
-  <div class="ctl">
-    <label>Период: <select id="p2" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
-  </div>
-  <div id="c2" class="plot" style="height:480px"></div>
-  <p class="note" id="note2"></p>
-</div>
-
-<div class="card" data-full>
-  <h2>3. Длины серий промахов подряд</h2>
-  <div class="ctl">
-    <label>Период: <select id="p3" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
-  </div>
-  <div id="c3" class="plot" style="height:440px"></div>
-  <p class="note" id="note3"></p>
-</div>
-
-<div class="card" data-full>
-  <h2>4. Максимальная серия промахов по городам и её структура</h2>
-  <div class="ctl">
-    <label>Период: <select id="p4" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
-  </div>
-  <div id="c4" class="plot" style="height:480px"></div>
-  <p class="note" id="note4"></p>
-</div>
-
 <div id="btcards"></div>
 </main>
 
@@ -572,12 +549,11 @@ const CITIES = [...new Set([...E, ...(DATA.alt ? DATA.alt.events : [])].map(e =>
 const NO = !!DATA.noMode;   // режим «ставки No»: при входе фаворита Yes в диапазон покупаем No этой корзины
 const PRE = DATA.preselect ? new Set(DATA.preselect) : null;   // предвыбранные города (убыточные на Yes)
 const sel = new Set(PRE ? CITIES.filter(c => PRE.has(c)) : CITIES);
-const state = {p1: '30', p2: '30', p3: '30', p4: '30', date: null};
-// Разделы бэктеста: по одному на час старта (DATA.bts), номера графиков 5, 6, 7, ...; у каждого свои фильтры.
+// Разделы бэктеста: по одному на час старта (DATA.bts), номера 1, 2, ...; у каждого свои фильтры и свои графики k.1-k.4.
 // режим слота: какую корзину берём (0-2 -- место по ask Yes, 3-4 -- пара соседних: самая дорогая + её более дорогой сосед)
 const RANK_TXT = ['самая дорогая Yes', '2-я по цене Yes', '3-я по цене Yes', 'пара соседних: Yes на обе', 'пара соседних: No на обе',
   'три самые дорогие Yes'];   // 5 -- Yes на три самые дорогие корзины, сумма их ask -- в диапазоне второй строки бегунков
-const BT = (DATA.bts || []).map((b, i) => ({k: 5 + i, i, h: b.h, p: '30', B: [], skipped: [], st: true, ahead: 0, rank: 0, ties: 0,
+const BT = (DATA.bts || []).map((b, i) => ({k: 1 + i, i, h: b.h, p: '30', view: 'box', date: null, B: [], skipped: [], st: true, ahead: 0, rank: 0, ties: 0,
   rng: {lo: DATA.thr, hi: DATA.hi, nlo: DATA.noLo ?? 0, nhi: DATA.noHi ?? 100}, city: null}));
 const BT_HTML = s => `
 <div class="card">
@@ -612,7 +588,24 @@ const BT_HTML = s => `
   </div>
   <div id="c${s.k}" class="plot" style="height:480px"></div>
   <p class="note" id="note${s.k}"></p>
+  ${NO ? '' : SUB_HTML(s)}
 </div>`;
+// графики k.1-k.4 раздела: те же сделки, что в бэктесте раздела (период, города, От/До, вход на старте)
+const SUB_HTML = s => `
+  <h3>${s.k}.1. Следующая Yes и No фаворита в момент покупки</h3>
+  <div class="ctl"><label>Вид: <select id="v${s.k}"><option value="box" selected>по городам за период</option><option value="date">одна дата</option></select></label>
+    <span id="dnav${s.k}" hidden><button id="prev${s.k}" title="Предыдущая дата">◀</button> <select id="dsel${s.k}"></select> <button id="next${s.k}" title="Следующая дата">▶</button></span></div>
+  <div id="c${s.k}_1" class="plot" style="height:480px"></div>
+  <p class="note" id="note${s.k}_1"></p>
+  <h3>${s.k}.2. Промахи фаворита по городам</h3>
+  <div id="c${s.k}_2" class="plot" style="height:440px"></div>
+  <p class="note" id="note${s.k}_2"></p>
+  <h3>${s.k}.3. Длины серий промахов подряд</h3>
+  <div id="c${s.k}_3" class="plot" style="height:400px"></div>
+  <p class="note" id="note${s.k}_3"></p>
+  <h3>${s.k}.4. Максимальная серия промахов по городам и её структура</h3>
+  <div id="c${s.k}_4" class="plot" style="height:440px"></div>
+  <p class="note" id="note${s.k}_4"></p>`;
 document.getElementById('btcards').innerHTML = BT.map(BT_HTML).join('');
 // линия факта (реальные сделки бота) -- в разделе, где час старта совпадает с часом бота (--start-hour)
 const btLive = s => !NO && s.h === DATA.startHour && (DATA.onlyBacktest || LIVE.length > 0);
@@ -643,27 +636,27 @@ function layout(extra) {
   }, extra);
 }
 
-/* ───── график 1 ───── */
-function chart1() {
-  const p = state.p1, note = document.getElementById('note1');
+/* ───── графики k.1-k.4 раздела бэктеста: s -- раздел, all -- его сделки (города, От/До и вход на старте уже учтены) ───── */
+function chart1(s, all) {
+  const p = s.view === 'date' ? 'date' : s.p, note = document.getElementById(`note${s.k}_1`), plot = `c${s.k}_1`;
   const YC = '#2a5db0', NC = '#d9480f';
-  const evs = E.filter(e => sel.has(e.city) && (e.nxt !== null || e.no !== null));
-  document.getElementById('dnav').hidden = p !== 'date';
+  const evs = all.filter(e => e.nxt !== null || e.no !== null);
+  document.getElementById(`dnav${s.k}`).hidden = p !== 'date';
   const xaxis = names => ({tickvals: names.map((_, i) => i), ticktext: names, tickangle: -45, automargin: true,
     range: [-0.6, Math.max(names.length - 0.4, 0.6)], gridcolor: css('--line')});
   if (p === 'date') {
     const dates = [...new Set(evs.map(e => e.d))].sort();
-    const dsel = document.getElementById('dsel');
-    if (!dates.includes(state.date)) state.date = dates.length ? dates[dates.length - 1] : null;
-    dsel.innerHTML = dates.map(d => `<option value="${d}"${d === state.date ? ' selected' : ''}>${d}</option>`).join('');
-    const day = evs.filter(e => e.d === state.date).sort((a, b) => a.city.localeCompare(b.city));
+    const dsel = document.getElementById(`dsel${s.k}`);
+    if (!dates.includes(s.date)) s.date = dates.length ? dates[dates.length - 1] : null;
+    dsel.innerHTML = dates.map(d => `<option value="${d}"${d === s.date ? ' selected' : ''}>${d}</option>`).join('');
+    const day = evs.filter(e => e.d === s.date).sort((a, b) => a.city.localeCompare(b.city));
     const names = day.map(e => e.city);
     const col = e => e.res === 'hit' ? '#2e8b57' : e.res === null ? '#8a8f98' : '#c0392b';
     const base = e => `${e.city} · ${e.d}<br>фаворит ${e.fav}: ${e.favp}¢ в ${e.t}${e.ip ? ' (интерполяция)' : ''}` +
       (e.start ? '<br>уже ≥ порога на первом слоте' : '') + `<br>${RES[e.res]}`;
     const ix = day.map((e, i) => i);
     const yes = ix.filter(i => day[i].nxt !== null), no = ix.filter(i => day[i].no !== null);
-    Plotly.react('c1', [{
+    Plotly.react(plot, [{
       type: 'scatter', mode: 'markers', name: 'Следующая Yes (круг)', x: yes.map(i => i - 0.18), y: yes.map(i => day[i].nxt),
       marker: {size: 12, symbol: 'circle', color: yes.map(i => col(day[i]))}, hoverinfo: 'text',
       text: yes.map(i => base(day[i]) + `<br>следующая Yes (${day[i].nxtb}, ${day[i].pos}): ${day[i].nxt}¢`)
@@ -672,7 +665,7 @@ function chart1() {
       marker: {size: 11, symbol: 'square', color: no.map(i => col(day[i]))}, hoverinfo: 'text',
       text: no.map(i => base(day[i]) + `<br>No фаворита: ${day[i].no}¢`)
     }], layout({xaxis: xaxis(names), yaxis: {title: 'Цена, ¢', gridcolor: css('--line'), rangemode: 'tozero'}}), cfg);
-    note.textContent = `Дата ${state.date || '—'}: ${day.length} городов. Круг — следующая Yes (вторая по цене корзина), квадрат — No фаворита (ask_no его корзины) в момент входа фаворита в ${DATA.thr}¢. Цвет: зелёный — фаворит угадал, красный — промах, серый — итог ещё неизвестен.`;
+    note.textContent = `Дата ${s.date || '—'}: ${day.length} городов. Круг — следующая Yes (вторая по цене корзина), квадрат — No фаворита (ask_no его корзины) в момент покупки (вход с ${s.h}:00 по цене От). Цвет: зелёный — фаворит угадал, красный — промах, серый — итог ещё неизвестен.`;
     return;
   }
   const sub = evs.filter(e => inP(e, p));
@@ -694,15 +687,14 @@ function chart1() {
       text: st.map(s => `${s.n} · ${title}<br>n = ${s.cnt}<br>среднее ${r1(s.m)}¢ · медиана ${r1(s.md)}¢<br>σ = ${r1(s.s)}¢`)
     }];
   };
-  Plotly.react('c1', [...series('nxt', 'Следующая Yes', YC, '#14366e', -0.19), ...series('no', 'No фаворита', NC, '#8a2f08', 0.19)],
+  Plotly.react(plot, [...series('nxt', 'Следующая Yes', YC, '#14366e', -0.19), ...series('no', 'No фаворита', NC, '#8a2f08', 0.19)],
     layout({xaxis: xaxis(names), yaxis: {title: 'Цена, ¢', gridcolor: css('--line'), range: [0, 100]}}), cfg);
-  note.textContent = `События: ${sub.length}. Для каждого города пара ящиков: синий — следующая Yes (вторая по цене корзина), оранжевый — No фаворита (ask_no его корзины), оба в момент входа фаворита в ${DATA.thr}¢. Ящик — среднее ±1σ, усы — среднее ±2σ (обрезано до 0–100¢), линия в ящике — медиана, ромб и пунктир — среднее; σ — выборочная; n смотрите в подсказке.`;
+  note.textContent = `События: ${sub.length}. Для каждого города пара ящиков: синий — следующая Yes (вторая по цене корзина), оранжевый — No фаворита (ask_no его корзины), оба в момент покупки (вход с ${s.h}:00 по цене От). Ящик — среднее ±1σ, усы — среднее ±2σ (обрезано до 0–100¢), линия в ящике — медиана, ромб и пунктир — среднее; σ — выборочная; n смотрите в подсказке.`;
 }
 
 /* ───── график 2 ───── */
-function chart2() {
-  const p = state.p2;
-  const evs = E.filter(e => sel.has(e.city) && e.res !== null && inP(e, p));
+function chart2(s, all) {
+  const evs = all.filter(e => e.res !== null && inP(e, s.p));
   const by = {};
   evs.forEach(e => { const o = by[e.city] ||= {n: 0, a1: 0, oth: 0}; o.n++; if (e.res === 'a1') o.a1++; else if (e.res === 'oth') o.oth++; });
   const rows = Object.entries(by).map(([c, o]) => ({c, ...o, miss: o.a1 + o.oth, pct: (o.a1 + o.oth) / o.n}))
@@ -710,7 +702,7 @@ function chart2() {
   const x = rows.map(r => r.c);
   const cd = rows.map(r => [r.miss, r.n, Math.round(r.pct * 100)]);
   const ht = '%{x}<br>%{fullData.name}: %{y}<br>промахов %{customdata[0]} из %{customdata[1]} (%{customdata[2]}%)<extra></extra>';
-  Plotly.react('c2', [
+  Plotly.react(`c${s.k}_2`, [
     {type: 'bar', name: 'на 1 корзину выше', x, y: rows.map(r => r.a1), customdata: cd, hovertemplate: ht, marker: {color: '#e8590c'}},
     {type: 'bar', name: 'все остальные мимо', x, y: rows.map(r => r.oth), customdata: cd, hovertemplate: ht, marker: {color: '#7c8aa5'}},
     {type: 'scatter', mode: 'text', x, y: rows.map(r => r.miss), text: rows.map(r => Math.round(r.pct * 100) + '%'),
@@ -718,14 +710,13 @@ function chart2() {
   ], layout({barmode: 'stack', yaxis: {title: 'Число промахов', gridcolor: css('--line')},
     xaxis: {type: 'category', tickangle: -45, automargin: true, categoryorder: 'array', categoryarray: x}}), cfg);
   const tot = rows.reduce((s, r) => s + r.n, 0), mis = rows.reduce((s, r) => s + r.miss, 0);
-  document.getElementById('note2').textContent = `Событий с известным итогом: ${tot}, промахов: ${mis}` + (tot ? ` (${Math.round(100 * mis / tot)}%)` : '') +
+  document.getElementById(`note${s.k}_2`).textContent = `Событий с известным итогом: ${tot}, промахов: ${mis}` + (tot ? ` (${Math.round(100 * mis / tot)}%)` : '') +
     `. Города отсортированы по общему числу промахов по возрастанию (при равенстве — по доле промахов; процент подписан над столбцом). Промах = выиграла корзина, не совпадающая с фаворитом.`;
 }
 
 /* ───── график 3 ───── */
-function chart3() {
-  const p = state.p3;
-  const evs = E.filter(e => sel.has(e.city) && e.res !== null && inP(e, p));
+function chart3(s, all) {
+  const evs = all.filter(e => e.res !== null && inP(e, s.p));
   const byCity = {};
   evs.forEach(e => (byCity[e.city] ||= []).push(e));
   const hist = {};  // city -> {len: count}
@@ -754,16 +745,16 @@ function chart3() {
     textposition: 'inside', insidetextanchor: 'middle', textfont: {size: 10, color: '#fff'},
     hovertemplate: '%{customdata}<br>серия из %{x}: %{y} раз<extra></extra>'
   }));
-  Plotly.react('c3', traces, layout({barmode: 'stack', showlegend: false,
+  Plotly.react(`c${s.k}_3`, traces, layout({barmode: 'stack', showlegend: false,
     xaxis: {title: 'Длина серии промахов подряд', dtick: 1, gridcolor: css('--line'), type: 'linear'},
     yaxis: {title: 'Число серий', gridcolor: css('--line')}}), cfg);
-  document.getElementById('note3').textContent = `Серий: ${total}. Серия — подряд идущие промахи фаворита в событиях города (дни без события серию не прерывают); попадание обрывает серию; незавершённая серия на конце периода тоже учитывается. Столбец разбит по городам: внизу город с наибольшим числом таких серий, выше — по убыванию (название города на сегменте и в подсказке).`;
+  document.getElementById(`note${s.k}_3`).textContent = `Серий: ${total}. Серия — подряд идущие промахи фаворита в сделках бэктеста города (дни без события серию не прерывают); попадание обрывает серию; незавершённая серия на конце периода тоже учитывается. Столбец разбит по городам: внизу город с наибольшим числом таких серий, выше — по убыванию (название города на сегменте и в подсказке).`;
 }
 
 /* ───── график 4 ───── */
 const streaksOf = arr => { const out = []; let s = 0; arr.forEach(e => { if (e.res === 'hit') { if (s > 0) out.push(s); s = 0; } else s++; }); if (s > 0) out.push(s); return out; };
-function chart4() {
-  const evs = E.filter(e => sel.has(e.city) && e.res !== null && inP(e, state.p4));
+function chart4(s, all) {
+  const evs = all.filter(e => e.res !== null && inP(e, s.p));
   const by = {}; evs.forEach(e => (by[e.city] ||= []).push(e));
   const rows = Object.entries(by).map(([c, arr]) => {
     arr.sort((a, b) => a.d.localeCompare(b.d));
@@ -787,11 +778,11 @@ function chart4() {
       customdata: rows.map(r => r.c), hovertemplate: `%{customdata}<br>серий из ${k} подряд: %{y} шт<extra></extra>`, showlegend: false
     });
   }
-  Plotly.react('c4', traces, layout({barmode: 'stack', showlegend: false,
+  Plotly.react(`c${s.k}_4`, traces, layout({barmode: 'stack', showlegend: false,
     xaxis: {tickvals: names.map((_, i) => i), ticktext: names, tickangle: -45, automargin: true, range: [-0.6, Math.max(names.length - 0.4, 0.6)], gridcolor: css('--line')},
     yaxis: {title: {text: 'Макс. длина серии (красный)'}, gridcolor: css('--line'), range: [0, gmax + 1.2], dtick: 1},
     yaxis2: {title: {text: 'Число серий (синяя структура)'}, overlaying: 'y', side: 'right', range: [0, maxNs * 1.15], showgrid: false}}), cfg);
-  document.getElementById('note4').textContent = `Слева в паре — максимальная серия промахов подряд у города (красный, левая ось). Справа — структура всех серий города (синий, правая ось): подпись «k: n» значит, что серий из k промахов подряд было n штук; внизу самые длинные серии. Города отсортированы по макс. серии по возрастанию (при равенстве — по числу серий). Города без промахов тоже показаны (макс. серия 0).`;
+  document.getElementById(`note${s.k}_4`).textContent = `Слева в паре — максимальная серия промахов подряд у города (красный, левая ось). Справа — структура всех серий города (синий, правая ось): подпись «k: n» значит, что серий из k промахов подряд было n штук; внизу самые длинные серии. Города отсортированы по макс. серии по возрастанию (при равенстве — по числу серий). Города без промахов тоже показаны (макс. серия 0).`;
 }
 
 /* ───── факт: реальные сделки бота (DATA.live), пересчитанные на лот бэктеста, чтобы сравнивать напрямую ───── */
@@ -802,7 +793,7 @@ const liveC = t => t.pnl / (t.lot || 1) * LOT;                 // результ
 const liveOf = (city, p) => LIVE.filter(t => sel.has(t.c) && (city === null || t.c === city) && inP(t, p));
 const LIVE_COLOR = '#e67e22';
 
-/* ───── графики 5–6: бэктест по городам (с разных часов старта) ───── */
+/* ───── разделы бэктеста по городам (с разных часов старта) ───── */
 const fee = () => DATA.fee || 0;
 // пара соседних корзин (e.pair = 'yes' | 'no'): два контракта, e.cost -- их общая цена, e.pp -- результат в центах до комиссии
 const PX = e => e.pair ? e.cost : NO ? e.nop : e.favp;       // цена покупки: ask Yes фаворита или ask No его корзины
@@ -892,7 +883,8 @@ function btBuild(G, lo, allowStart, rank = 0) {
     if (!r) continue;
     if (SLOT && r[6]) { ties++; continue; }
     if (r[4] && !allowStart) { skipped.push({d: g.d, city: g.c}); continue; }
-    evs.push({d: g.d, city: g.c, t: hhmm(r[0]), fav: g.l[r[1]], favp: r[2], res: g.s[r[1]], ip: !!r[3], start: !!r[4], nop: r[5] ?? null});
+    evs.push({d: g.d, city: g.c, t: hhmm(r[0]), fav: g.l[r[1]], favp: r[2], res: g.s[r[1]], ip: !!r[3], start: !!r[4], nop: r[5] ?? null,
+      no: r[5] ?? null, nxt: r[6] ?? null, nxtb: r[7] != null ? g.l[r[7]] : '', pos: r[8] ? 'выше' : 'ниже'});
   }
   return {evs, skipped, ties};
 }
@@ -1003,12 +995,16 @@ function chartBt(s) {
   s.B = B.evs; s.ties = B.ties;
   backtestBars({src: B.evs, skipped: B.skipped, p: s.p, r: s.rng, plot: `c${s.k}`, note: `note${s.k}`, hour: s.h, allowStart: s.st, ahead: s.ahead, rank: s.rank, ties: B.ties, live: btLive(s),
     onClick: c => { s.city = c; renderBtCurve(s); }, after: () => renderBtCurve(s)});
+  if (!NO) subCharts(s);
+}
+function subCharts(s) {
+  const all = s.B.filter(e => sel.has(e.city) && inRng(e, s.rng));
+  chart1(s, all); chart2(s, all); chart3(s, all); chart4(s, all);
 }
 
 /* ───── управление ───── */
 function renderAll() {
   document.getElementById('cnt').textContent = `выбрано ${sel.size} из ${CITIES.length}`;
-  if (!DATA.onlyBacktest) { chart1(); chart2(); chart3(); chart4(); }
   BT.forEach(chartBt);
 }
 const cbox = document.getElementById('cities');
@@ -1037,12 +1033,6 @@ const addMonths = el => {
   let after = el.querySelector('option[value="30"]');
   MONTHS.forEach(m => { const o = new Option(m, m); after.after(o); after = o; });
 };
-['p1', 'p2', 'p3', 'p4'].forEach(n => {
-  const el = document.getElementById(n);
-  if (!el) return;
-  addMonths(el);
-  el.onchange = () => { state[n] = el.value; el.blur(); renderAll(); };
-});
 BT.forEach(s => {
   const per = document.getElementById(`p${s.k}`);
   addMonths(per);
@@ -1070,18 +1060,17 @@ BT.forEach(s => {
     el.oninput = () => { out.textContent = el.value; };
     el.onchange = () => { s.rng[f] = +el.value; chartBt(s); };
   });
+  if (!NO) {
+    const v = document.getElementById(`v${s.k}`), dsel = document.getElementById(`dsel${s.k}`);
+    const all = () => s.B.filter(e => sel.has(e.city) && inRng(e, s.rng));
+    v.onchange = () => { s.view = v.value; v.blur(); chart1(s, all()); };
+    const step = d => { const o = [...dsel.options].map(x => x.value), i = o.indexOf(s.date) + d;
+      if (i >= 0 && i < o.length) { s.date = o[i]; chart1(s, all()); } };
+    document.getElementById(`prev${s.k}`).onclick = () => step(-1);
+    document.getElementById(`next${s.k}`).onclick = () => step(1);
+    dsel.onchange = () => { s.date = dsel.value; chart1(s, all()); };
+  }
   document.getElementById(`btclose${s.k}`).onclick = () => { s.city = null; document.getElementById(`bt${s.k}`).hidden = true; };
-});
-const stepDate = k => {
-  const o = [...document.getElementById('dsel').options].map(x => x.value), i = o.indexOf(state.date) + k;
-  if (i >= 0 && i < o.length) { state.date = o[i]; chart1(); }
-};
-document.getElementById('prev').onclick = () => stepDate(-1);
-document.getElementById('next').onclick = () => stepDate(1);
-document.getElementById('dsel').onchange = e => { state.date = e.target.value; chart1(); };
-document.addEventListener('keydown', e => {
-  if (state.p1 !== 'date' || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
-  if (e.key === 'ArrowLeft') stepDate(-1); else if (e.key === 'ArrowRight') stepDate(1);
 });
 if (DATA.onlyBacktest) document.querySelectorAll('[data-full]').forEach(el => el.remove());
 const setSummary = () => { document.getElementById('summary').textContent = SLOT
