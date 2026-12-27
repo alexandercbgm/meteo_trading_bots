@@ -28,7 +28,7 @@ import numpy as np
 import requests
 
 from .cities import CITIES
-from .edge_lab import IEM, REACH_ASK, Book, bucket_of, city_tz, fee, load_facts, order_buckets, region, sig, solar_window
+from .edge_lab import IEM, NOT_BY_METAR, REACH_ASK, Book, bucket_of, city_tz, fee, load_facts, order_buckets, region, sig, solar_window
 from .polymarket_clob_miner import CLOB_BASE, PolymarketClobMiner
 
 CHUNK = 200
@@ -201,7 +201,7 @@ def one_pass(pr, out, done, telegram=None, regions=("Asia", "US")):
             if m:
                 jobs.append((ic, loc, m))
                 w, mi = solar_window({"ic": ic, "d": f"{loc:%Y-%m-%d}"}, 750, 930), loc.hour * 60 + loc.minute
-                if w and w[0] <= mi < w[1] and (f"{loc:%Y-%m-%d}", ic, "MAIN") not in done:
+                if w and w[0] <= mi < w[1] and ic not in NOT_BY_METAR and (f"{loc:%Y-%m-%d}", ic, "MAIN") not in done:
                     need.append(ic)
     obs = metar_awc(need) if need else {}
     for ic in need:

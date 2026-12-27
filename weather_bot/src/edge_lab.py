@@ -79,6 +79,7 @@ LON = {"KLGA": -73.9, "KLAX": -118.4, "KORD": -87.9, "KDAL": -96.9, "KMIA": -80.
        "OPKC": 67.2, "ZBAA": 116.6, "ZGSZ": 113.8, "ZHHH": 114.2, "ZSQD": 120.1, "ZSJN": 117.2, "RPLL": 121.0, "RCSS": 121.5, "VHHH": 113.9}
 IEM = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
 METAR_FROM = "2026-09-17"
+NOT_BY_METAR = {"VHHH", "LFPG"}     # Гонконг рынок считает по обсерватории, Париж -- не по этому аэропорту: правила с METAR не для них
 STATION_OK = 0.8                    # доля дней, когда максимум METAR попадает в выигравшую корзину; ниже -- станция не та
 FIELDS = ("by", "ay", "bn", "an")   # bid/ask Yes, bid/ask No; в файлах -- десятые доли цента, -1 -- цены нет
 PERIODS = (("A sep18-oct23", "0000", "2026-10-23"), ("B oct24-dec05", "2026-10-24", "2026-12-05"), ("C dec06-", "2026-12-06", "9999"))
@@ -241,7 +242,7 @@ def fetch_metar(folder, url=IEM, pause=1.0):
     end = datetime.now(timezone.utc) + timedelta(days=1)
     got = bad = 0
     t0 = time.time()
-    for ic in sorted(CITIES):
+    for ic in sorted(set(CITIES) - NOT_BY_METAR):
         path = os.path.join(folder, ic + ".csv")
         if os.path.exists(path) and time.time() - os.path.getmtime(path) < 12 * 3600:
             got += 1
