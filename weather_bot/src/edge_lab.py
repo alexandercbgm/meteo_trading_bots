@@ -230,25 +230,28 @@ def order_buckets(labs):
     return None
 
 
-def fetch_metar(folder, url=IEM, pause=1.0):
+def fetch_metar(folder, url=IEM, pause=1.0, since="", until=""):
     """Докачивает из архива IEM то, чего нет в edge_lab_metar.npz: станции без данных целиком, остальные -- с последнего дня.
-    Один файл <folder>/<icao>.csv на станцию, моложе 12 часов не перекачивается. Ошибки сети не мешают проверке."""
+    Один файл <folder>/<icao>.csv на станцию, моложе 12 часов не перекачивается. Ошибки сети не мешают проверке.
+    since/until -- вместо этого все станции за указанные даты (для edge_tape), скачанное не перекачивается."""
     os.makedirs(folder, exist_ok=True)
     base, last = {}, METAR_FROM
-    if os.path.exists(METAR):
+    if os.path.exists(METAR) and not since:
         z = np.load(METAR)
         base = {str(x) for x in z["stations"]}
         last = (datetime.fromisoformat(str(z["t0"])) + timedelta(minutes=int(z["dm"].sum()) - 2880)).strftime("%Y-%m-%d")
-    end = datetime.now(timezone.utc) + timedelta(days=1)
+    end = datetime.fromisoformat(until) + timedelta(days=2) if until else datetime.now(timezone.utc) + timedelta(days=1)
     got = bad = 0
     t0 = time.time()
     for ic in sorted(set(CITIES) - NOT_BY_METAR):
         path = os.path.join(folder, ic + ".csv")
-        if os.path.exists(path) and time.time() - os.path.getmtime(path) < 12 * 3600:
+        if os.path.exists(path) and (since or time.time() - os.path.getmtime(path) < 12 * 3600):
             got += 1
             continue
-        a = datetime.fromisoformat(last if ic in base else METAR_FROM)
-        st = "DEN" if ic == "KBKF" else ic[1:] if ic.startswith("K") else ic      # Денвер с декабря считается по KDEN
+        a = datetime.fromisoformat(last if ic in base else since or METAR_FROM)
+        st = ic[1:] if ic.startswith("K") else ic
+        if ic == "KBKF" and (not since or since >= "2026-11-30"):
+            st = "DEN"                                                              # Денвер с декабря считается по KDEN
         q = [("station", st), ("data", "tmpc"), ("year1", a.year), ("month1", a.month), ("day1", a.day), ("year2", end.year),
              ("month2", end.month), ("day2", end.day), ("tz", "Etc/UTC"), ("format", "onlycomma"), ("latlon", "no"), ("elev", "no"),
              ("missing", "empty"), ("trace", "empty"), ("direct", "no"), ("report_type", 3), ("report_type", 4)]
@@ -671,11 +674,11 @@ def lead_rules(e, bk):
             i = first_true(ok & (t >= h * 60) & (t < 1080) & (ya >= 70) & (ya < 95) & (spr <= s + .05))
             if i is not None:
                 grp = "US" if e["ic"].startswith("K") else "other"
-                bk.add(f"LEAD {grp} from {h}h spread<={s}", e, ya[i], e["win"] == lead[i], t[i])
+                bk.add(f"LEAD {grp} from {h}h spread<={s}", e, ya[i], e["win"] == lead[i], t[i], extra=e["lab"][lead[i]])
     if t[0] <= 6 * 60:
         i = first_true(~np.isnan(ya) & (ya >= 73))
         if i is not None and ya[i] <= 80:       # как бот: первая корзина дня с ask >= 73; если она дороже 80 -- день пропущен
-            bk.add("BOT first touch 73-80", e, ya[i], e["win"] == lead[i], t[i])
+            bk.add("BOT first touch 73-80", e, ya[i], e["win"] == lead[i], t[i], extra=e["lab"][lead[i]])
 
 
 def arb_rules(e, arb):
