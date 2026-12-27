@@ -11,6 +11,8 @@ edge_lab.py — проверка кандидатов в стратегии на
 Правила (все решения -- только по данным на момент входа, итог -- факт Polymarket, комиссия тейкера 0.01*p*(1-p)):
   REACH  -- днём покупаем Yes лидера, если его температура по METAR уже достигнута, термометр всё ещё у максимума и
             стакан узкий (рынок в этот момент переоценивает «ещё один градус»); рядом -- те же условия без «достигнут»;
+  BEST   -- то же событие «теплее уже не станет» более дешёвой из двух ставок: Yes лидера или No корзины над ним (No
+            выигрывает всегда, когда выигрывает Yes лидера, и ещё если станет теплее сразу на две корзины);
   NOON   -- то же правило, но окно не по местным часам, а по солнцу: 12:30-15:30 солнечного времени;
   CEIL   -- днём по местному времени покупаем No корзины на одну ступень ГОРЯЧЕЕ лидера (лидер -- самый дорогой Yes);
   CEIL-M -- то же лимитной заявкой: ждём, пока кто-то продаст No по нашей цене;
@@ -469,6 +471,30 @@ def reach_rules(e, bk, metar, window, low=False, tag="REACH"):
                         bk.add(f"{tag} spread<={s} lag{lag}m", e, p, won, t[j[0]])
 
 
+def best_rules(e, bk, metar, window, tag="BEST"):
+    """Максимум уже достигнут и термометр у максимума: берём более дешёвую из двух ставок с узким стаканом."""
+    if window is None:
+        return
+    b, away = metar_state(e, metar)
+    if (b < 0).all():
+        return
+    t = e["t"]
+    lead, up, has = neighbour(e, 1)
+    c = np.arange(len(t))
+    when = (t >= window[0]) & (t < window[1]) & (b >= 0) & (lead == b) & (away < .9)
+    yes, no = e["ay"][lead, c], np.where(has, e["an"][up, c], np.nan)
+    ys, ns = yes + e["an"][lead, c] - 100, no + np.where(has, e["ay"][up, c], np.nan) - 100
+    for s in (3, 5, 8):
+        y = np.where(when & (yes >= REACH_ASK[0]) & (yes < REACH_ASK[1]) & (ys <= s + .05), yes, 999)
+        n = np.where(when & (no >= REACH_ASK[0]) & (no < REACH_ASK[1]) & (ns <= s + .05), no, 999)
+        i = first_true(np.minimum(y, n) < 999)
+        if i is None:
+            continue
+        take_no = n[i] <= y[i]
+        won = e["win"] != up[i] if take_no else e["win"] == lead[i]
+        bk.add(f"{tag} spread<={s}", e, min(y[i], n[i]), won, t[i], extra=("No " + e["lab"][up[i]]) if take_no else ("Yes " + e["lab"][lead[i]]))
+
+
 LAGS = (0, 2, 4, 6, 8, 10, 15, 20, 30, 45, 60)
 
 
@@ -577,6 +603,8 @@ def run(data, out, sets):
                 lead_rules(e, bk)
                 reach_rules(e, bk, metar, (780, 1080))
                 reach_rules(e, bk, metar, solar_window(e, 750, 930), tag="NOON")
+                best_rules(e, bk, metar, (780, 1080))
+                best_rules(e, bk, metar, solar_window(e, 750, 930), tag="BEST-NOON")
                 if name == "max1":      # лимитные заявки и задержки честно видны только на минутных ценах
                     reach_rules(e, bk1, metar, (780, 1080))
                     speed_rules(e, metar, speed)
@@ -593,6 +621,8 @@ def run(data, out, sets):
              [f"REACH{x} {f}" for x in ("", " beyond", " cooling") for f in ("spread<=3", "spread<=5", "spread<=8", "sum<=5", "sum<=8")], say)
     bk.table("NOON: same rule, window 12:30-15:30 by the sun instead of the clock",
              [f"NOON{x} {f}" for x in ("", " beyond") for f in ("spread<=3", "spread<=5", "spread<=8", "sum<=5", "sum<=8")], say)
+    bk.table("BEST: the cheaper of two bets on 'no further warming': Yes of the leader or No one step above",
+             [f"{x} spread<={s}" for x in ("BEST", "BEST-NOON") for s in (3, 5, 8)], say)
     bk1.table("REACH on 1-min data only: entry delay", [f"REACH spread<=5{x}" for x in ("", " lag1m", " lag3m", " lag10m")], say)
     bk.table("REACHMIN: mirror rule for min markets, 5-10 local", [f"REACHMIN{x} spread<={s}" for x in ("", " beyond") for s in (3, 5, 8)], say)
     if speed:
@@ -629,7 +659,7 @@ def run(data, out, sets):
             say(f"{nm:3s} edge>={lim}c  events {ev:4d}  minutes {mins:6d} of {arb.get((nm, 'minutes'), 0)}  median best edge {np.median(best) if best else 0:.1f}c")
 
     say("\n== VERDICT (go = lower bound above zero and every period positive)")
-    for rule in ("REACH spread<=5", "REACH spread<=8", "NOON spread<=5", "NOON spread<=8", "CEIL spread<=3", "CEIL spread<=4", "LEAD US from 13h spread<=5", "BOT first touch 73-80"):
+    for rule in ("REACH spread<=5", "REACH spread<=8", "NOON spread<=5", "NOON spread<=8", "BEST spread<=5", "BEST-NOON spread<=5", "CEIL spread<=3", "CEIL spread<=4", "LEAD US from 13h spread<=5", "BOT first touch 73-80"):
         rows = bk.tr.get(rule, [])
         if len(rows) < 100:
             say(f"{rule:34s} not enough trades: {len(rows)}")
