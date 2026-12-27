@@ -575,9 +575,9 @@ const BT_HTML = s => `
     <label ${SLOT ? 'hidden' : ''} title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
       <input type="checkbox" id="st${s.k}" checked> входить на старте (${s.h}:00), если уже ≥ От</label>
     ${s.alt ? `<label>N промахов: <input type="range" id="n${s.k}" min="1" max="10" step="1" value="${s.N}"> <b id="nv${s.k}">${s.N}</b></label>
-    <label title="После неудачи на N+1 (или если на N+1 не купили по цене, а был промах) пытаемся купить и на N+2, N+3 … пока идут промахи, до первого попадания."><input type="checkbox" id="ex${s.k}"> Продлевать серию</label>` : ''}
+    <label title="После неудачи на N+1 покупаем и на N+2, N+3 … пока идут промахи, до первого попадания."><input type="checkbox" id="ex${s.k}"> Продлевать серию</label>` : ''}
   </div>
-  ${s.alt ? `<p class="note"><b>Стратегия.</b> По каждому городу идём по дням с событием (фаворит — корзина, первой с ${s.h}:00 достигшая От; ✓ — фаворит сыграл, ✗ — промах; итог дня считается независимо от того, купили мы или нет). Ждём ✓, затем N ✗ подряд после неё; на следующий день (N+1) покупаем фаворита, если его ask в диапазоне От–До (и вход на старте разрешён галочкой). После N+1 — независимо от результата и от того, купили ли, — снова ждём ✓ и N ✗. С галочкой «Продлевать серию»: если на N+1 был ✗ (проиграли или не купили по цене), пытаемся купить и на N+2, N+3 … пока идут ✗; первая ✓ обрывает серию, и отсчёт N ✗ начинается от неё. Дни без события серию не прерывают; серия считается по всей истории, а сделки показываются за выбранный период.</p>` : ''}
+  ${s.alt ? `<p class="note"><b>Стратегия.</b> Как на графике ${s.k - 1}.3: сначала берём сделки простого бэктеста этого раздела — дни, когда фаворит (корзина, первой с ${s.h}:00 достигшая От) куплен по ask в диапазоне От–До (входы на старте — по галочке), за выбранный период; дни вне диапазона не учитываются вовсе. По этим сделкам каждого города (✓ — фаворит сыграл, ✗ — промах) ждём ✓, затем N ✗ подряд; на следующей сделке (N+1) покупаем. После неё, независимо от результата, снова ждём ✓ и N ✗. С галочкой «Продлевать серию»: если на N+1 был ✗, покупаем и на N+2, N+3 … пока идут ✗; первая ✓ обрывает серию, и отсчёт N ✗ начинается от неё. При N = 2 сделок ровно столько, сколько на графике ${s.k - 1}.3 серий длины 2 и больше, после которых есть следующая сделка и перед которыми была ✓.</p>` : ''}
   ${NO ? `<div class="ctl"><span class="rng"><span class="note">Цена Yes${SLOT ? ' корзины' : ' фаворита'}:</span>
       <label>От <input type="range" id="lo${s.k}" min="0" max="100" step="1" value="${DATA.thr}"> <b id="lov${s.k}">${DATA.thr}</b>¢</label>
       <label>До <input type="range" id="hi${s.k}" min="0" max="100" step="1" value="${DATA.hi}"> <b id="hiv${s.k}">${DATA.hi}</b>¢</label></span>
@@ -1009,28 +1009,30 @@ function renderBtCurve(s) {   // кривая города в разделе б�
     s.city, pnlE, e => e.res !== null && inRng(e, s.rng), favLabel)) s.city = null;
 }
 function chartBt(s) {
-  const B = btBuild((SLOT ? DATA.slotBts[s.ahead][s.i].r : DATA.bts[s.i].r) || [], s.rng.lo, s.alt || s.st, s.rank);
-  if (s.alt) Object.assign(B, altPick(B.evs, s));
+  const B = btBuild((SLOT ? DATA.slotBts[s.ahead][s.i].r : DATA.bts[s.i].r) || [], s.rng.lo, s.st, s.rank);
+  if (s.alt) B.evs = altPick(B.evs, s);
   s.B = B.evs; s.ties = B.ties;
   backtestBars({src: B.evs, skipped: B.skipped, p: s.p, r: s.rng, plot: `c${s.k}`, note: `note${s.k}`, hour: s.h, allowStart: s.st, ahead: s.ahead, rank: s.rank, ties: B.ties, live: btLive(s),
     onClick: c => { s.city = c; renderBtCurve(s); }, after: () => renderBtCurve(s)});
   if (!NO && !s.alt) subCharts(s);
 }
 // «после N промахов»: evs -- все дни с событием (включая входы на старте); возвращает купленные и не купленные из-за старта
+// Как график k.3: сначала оставляем сделки простого бэктеста (цена в От–До, вход на старте по галочке, период),
+// по ним по каждому городу считаем ✓/✗ и выбираем входы: после ✓ и N ✗ подряд покупаем на следующей сделке (N+1).
 function altPick(evs, s) {
-  const by = {}, buy = [], skipped = [];
-  evs.forEach(e => (by[e.city] ||= []).push(e));
+  const by = {}, buy = [];
+  evs.filter(e => inRng(e, s.rng) && inP(e, s.p)).forEach(e => (by[e.city] ||= []).push(e));
   Object.values(by).forEach(arr => {
     arr.sort((a, b) => a.d.localeCompare(b.d));
     let wait = true, m = 0;   // wait -- ждём ✓; m -- ✗ подряд после неё
     arr.forEach(e => {
-      if (!wait && m >= s.N && inRng(e, s.rng)) (s.st || !e.start ? buy : skipped).push(e);
+      if (!wait && m >= s.N) buy.push(e);
       if (e.res === null) return;
       if (e.res === 'hit') { wait = false; m = 0; }
       else if (!wait) { if (m < s.N) m++; else if (!s.ext) wait = true; }
     });
   });
-  return {evs: buy, skipped};
+  return buy;
 }
 function subCharts(s) {
   const all = s.B.filter(e => sel.has(e.city) && inRng(e, s.rng));
