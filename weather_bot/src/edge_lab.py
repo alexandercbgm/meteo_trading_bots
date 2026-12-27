@@ -284,6 +284,10 @@ def fee(p):
     return p * (100 - p) / 10000   # центов с контракта: 0.01 * p * (1 - p)
 
 
+def region(ic):
+    return "US" if ic[0] == "K" else "Asia" if ic[0] in "RVWZN" else "EMEA" if ic[0] in "EFLOU" else "Americas"
+
+
 class Book:
     """Сделки всех правил и печать таблиц."""
     def __init__(self):
@@ -325,9 +329,10 @@ class Book:
                     if len(q) >= 8:
                         m, lo, hi, p, _ = self.stats(q)
                         parts.append(f"{nm[0]}: n{len(q)} {m:+.1f} [{lo:+.1f};{hi:+.1f}]")
-                us = [r for r in rows if r[1].startswith("K")]
-                ot = [r for r in rows if not r[1].startswith("K")]
-                parts += [f"{nm}: n{len(q)} {self.stats(q)[0]:+.1f}" for nm, q in (("US", us), ("other", ot)) if len(q) >= 8]
+                for nm in ("US", "Asia", "EMEA", "Americas"):
+                    q = [r for r in rows if region(r[1]) == nm]
+                    if len(q) >= 8:
+                        parts.append(f"{nm}: n{len(q)} {self.stats(q)[0]:+.1f}")
                 say("      " + " | ".join(parts))
 
 
