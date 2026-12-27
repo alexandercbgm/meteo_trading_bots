@@ -21,9 +21,21 @@ edge_lab.py — проверка кандидатов в стратегии на
   BOT    -- нынешний вход бота: первое касание ask 73-80;
   AHEAD  -- лидер и корзина над ним за день до события (цены «заранее»);
   ARB    -- минуты, когда все Yes (или все No) вместе дешевле гарантированной выплаты;
-  SPEED  -- цена новой корзины через N минут после METAR, поднявшего максимум дня: сколько стоит скорость.
+  SPEED  -- цена новой корзины через N минут после METAR, поднявшего максимум дня: сколько стоит скорость;
+  PRICE  -- то же, что NOON, но без METAR: «максимум достигнут» = все корзины холоднее лидера уже стоят почти ноль.
 
-METAR -- открытые данные NOAA, лежат рядом в edge_lab_metar.npz (33 станции, 17.09-23.12.2026).
+ГЛАВНОЕ ПРАВИЛО И КРИТЕРИЙ записаны 27.12.2026, до того как кто-либо видел результат на новых данных:
+  правило   -- NOON spread<=5, только Азия и США;
+  данные    -- «новые», то есть не участвовавшие в подборе: 24.10-05.12 и после 23.12 для всех городов и все дни для
+               городов, которых нет в edge_lab_metar.npz;
+  GO        -- не меньше 100 сделок, в среднем не меньше +1.5 цента с контракта и нижняя 90%-я граница выше нуля;
+  NO-GO     -- не меньше 100 сделок и средний результат не выше нуля;
+  UNCLEAR   -- всё остальное: торговать рано, копить сделки на бумаге.
+Деление на регионы найдено на 33 городах подбора и подтвердилось (по ценам, без METAR) на городах вне подбора.
+
+METAR -- открытые данные NOAA, лежат рядом в edge_lab_metar.npz (33 станции, 17.09-23.12.2026). Остальные станции и свежие
+дни скрипт сам скачивает из архива IEM (mesonet.agron.iastate.edu), по одному запросу, в <out>/metar; без сети работает
+на том, что есть. Станции, у которых максимум METAR не совпадает с итогом рынка, из правил с METAR исключаются.
 
 Запуск из папки weather_bot:  nice -n 15 python -m src.edge_lab
 Память -- один день за раз (около 100 МБ). Кроме своей папки <out>, ничего не меняет.
@@ -35,6 +47,8 @@ import os
 import re
 import sys
 import time
+import urllib.parse
+import urllib.request
 from array import array
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -60,7 +74,12 @@ METAR_DELAY = 10                    # минут от наблюдения до 
 LON = {"KLGA": -73.9, "KLAX": -118.4, "KORD": -87.9, "KDAL": -96.9, "KMIA": -80.3, "KHOU": -95.3, "KSFO": -122.4, "KSEA": -122.3,
        "KATL": -84.4, "KBKF": -104.8, "KAUS": -97.7, "MMMX": -99.1, "EGLC": 0.1, "EDDM": 11.8, "LEMD": -3.6, "EHAM": 4.8,
        "EFHK": 25.0, "RKSI": 126.5, "RKPK": 128.9, "RJTT": 139.8, "ZSPD": 121.8, "ZUCK": 106.6, "ZUUU": 104.0, "WSSS": 104.0,
-       "VILK": 80.9, "WMKK": 101.7, "NZWN": 174.8, "SAEZ": -58.5, "SBGR": -46.5, "ZGGG": 113.3, "OEJN": 39.2, "LTFM": 28.7, "ZHCC": 113.8}
+       "VILK": 80.9, "WMKK": 101.7, "NZWN": 174.8, "SAEZ": -58.5, "SBGR": -46.5, "ZGGG": 113.3, "OEJN": 39.2, "LTFM": 28.7, "ZHCC": 113.8,
+       "CYYZ": -79.6, "MPMG": -79.6, "LFPG": 2.5, "LIMC": 8.7, "EPWA": 21.0, "LTAC": 33.0, "LLBG": 34.9, "UUWW": 37.3, "FACT": 18.6,
+       "OPKC": 67.2, "ZBAA": 116.6, "ZGSZ": 113.8, "ZHHH": 114.2, "ZSQD": 120.1, "ZSJN": 117.2, "RPLL": 121.0, "RCSS": 121.5, "VHHH": 113.9}
+IEM = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
+METAR_FROM = "2026-09-17"
+STATION_OK = 0.8                    # доля дней, когда максимум METAR попадает в выигравшую корзину; ниже -- станция не та
 FIELDS = ("by", "ay", "bn", "an")   # bid/ask Yes, bid/ask No; в файлах -- десятые доли цента, -1 -- цены нет
 PERIODS = (("A sep18-oct23", "0000", "2026-10-23"), ("B oct24-dec05", "2026-10-24", "2026-12-05"), ("C dec06-", "2026-12-06", "9999"))
 
@@ -210,6 +229,79 @@ def order_buckets(labs):
     return None
 
 
+def fetch_metar(folder, url=IEM, pause=1.0):
+    """Докачивает из архива IEM то, чего нет в edge_lab_metar.npz: станции без данных целиком, остальные -- с последнего дня.
+    Один файл <folder>/<icao>.csv на станцию, моложе 12 часов не перекачивается. Ошибки сети не мешают проверке."""
+    os.makedirs(folder, exist_ok=True)
+    base, last = {}, METAR_FROM
+    if os.path.exists(METAR):
+        z = np.load(METAR)
+        base = {str(x) for x in z["stations"]}
+        last = (datetime.fromisoformat(str(z["t0"])) + timedelta(minutes=int(z["dm"].sum()) - 2880)).strftime("%Y-%m-%d")
+    end = datetime.now(timezone.utc) + timedelta(days=1)
+    got = bad = 0
+    t0 = time.time()
+    for ic in sorted(CITIES):
+        path = os.path.join(folder, ic + ".csv")
+        if os.path.exists(path) and time.time() - os.path.getmtime(path) < 12 * 3600:
+            got += 1
+            continue
+        a = datetime.fromisoformat(last if ic in base else METAR_FROM)
+        st = "DEN" if ic == "KBKF" else ic[1:] if ic.startswith("K") else ic      # Денвер с декабря считается по KDEN
+        q = [("station", st), ("data", "tmpc"), ("year1", a.year), ("month1", a.month), ("day1", a.day), ("year2", end.year),
+             ("month2", end.month), ("day2", end.day), ("tz", "Etc/UTC"), ("format", "onlycomma"), ("latlon", "no"), ("elev", "no"),
+             ("missing", "empty"), ("trace", "empty"), ("direct", "no"), ("report_type", 3), ("report_type", 4)]
+        for k in range(3):
+            try:
+                with urllib.request.urlopen(url + "?" + urllib.parse.urlencode(q), timeout=40) as r:
+                    text = r.read().decode("utf-8", "replace")
+                if not text.startswith("station,valid"):
+                    raise ValueError(text[:60])
+                with open(path + ".tmp", "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.replace(path + ".tmp", path)
+                got += 1
+                break
+            except (OSError, ValueError) as e:
+                err = f"{type(e).__name__} {e}"[:90]
+                time.sleep(pause * 3 * (k + 1))
+        else:
+            bad += 1
+            print(f"  metar {ic}: {err}", flush=True)
+            if bad == 2 and not got:
+                print("  metar: archive is not reachable, going on without it", flush=True)
+                break
+        time.sleep(pause)
+    print(f"metar from IEM: stations {got}, failed {bad}  {time.time() - t0:.0f}s", flush=True)
+
+
+def add_metar_csv(out, folder):
+    """Добавляет скачанные станции и дни; если за день есть оба источника, берётся тот, где наблюдений больше."""
+    new = defaultdict(lambda: ([], []))
+    for path in glob.glob(os.path.join(folder, "*.csv")):
+        ic = os.path.basename(path)[:-4]
+        tz, seen = city_tz(ic), set()
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                p = line.rstrip("\r\n").split(",")
+                try:
+                    x, v = datetime.strptime(p[1], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc), round(float(p[2]), 1)
+                except (ValueError, IndexError):
+                    continue            # заголовок или пропуск температуры
+                if x in seen or not -60 < v < 60:
+                    continue
+                seen.add(x)
+                x = x.astimezone(tz)
+                a = new[(ic, x.strftime("%Y-%m-%d"))]
+                a[0].append(x.hour * 60 + x.minute)
+                a[1].append(v)
+    for k, (m, v) in new.items():
+        if len(m) > len(out.get(k, ((), ()))[0]):
+            i = np.argsort(m, kind="stable")
+            out[k] = (np.array(m)[i], np.array(v)[i])
+    return out
+
+
 def load_metar():
     """{(icao, местная дата): (минуты местных суток, температура °C)}; пусто, если файла нет."""
     if not os.path.exists(METAR):
@@ -285,7 +377,16 @@ def fee(p):
 
 
 def region(ic):
-    return "US" if ic[0] == "K" else "Asia" if ic[0] in "RVWZN" else "EMEA" if ic[0] in "EFLOU" else "Americas"
+    return "US" if ic[0] == "K" else "Asia" if ic[0] in "RVWZN" or ic == "OPKC" else "EMEA" if ic[0] in "EFLOU" else "Americas"
+
+
+SEEN_CITIES = set()                 # города подбора -- станции из edge_lab_metar.npz
+SEEN_DAYS = (("2026-09-18", "2026-10-23"), ("2026-12-06", "2026-12-23"))
+
+
+def is_new(row):
+    """Сделка, которой не было в данных подбора правил: другой город или другой день."""
+    return row[1] not in SEEN_CITIES or not any(a <= row[0] <= b for a, b in SEEN_DAYS)
 
 
 class Book:
@@ -298,8 +399,8 @@ class Book:
         self.tr[rule].append((e["d"], e["ic"], int(t), round(price, 1), int(won), (100.0 if won else 0.0) - price - (0 if maker else fee(price)), extra))
 
     @staticmethod
-    def stats(rows, seed=1, reps=2000):
-        """Среднее в центах, 95%-й интервал и P(<=0): бутстрап по дням (сделки одного дня зависимы)."""
+    def stats(rows, seed=1, reps=2000, q=2.5):
+        """Среднее в центах, интервал (по умолчанию 95%) и P(<=0): бутстрап по дням (сделки одного дня зависимы)."""
         by = defaultdict(lambda: [0.0, 0])
         for r in rows:
             by[r[0]][0] += r[5]
@@ -307,7 +408,7 @@ class Book:
         s, n = (np.array(x, dtype=float) for x in zip(*by.values()))
         k = np.random.default_rng(seed).integers(0, len(s), (reps, len(s)))
         m = s[k].sum(1) / n[k].sum(1)
-        return s.sum() / n.sum(), np.percentile(m, 2.5), np.percentile(m, 97.5), float((m <= 0).mean()), len(s)
+        return s.sum() / n.sum(), np.percentile(m, q), np.percentile(m, 100 - q), float((m <= 0).mean()), len(s)
 
     def line(self, rule, rows, nev=0):
         if len(rows) < 8:
@@ -334,6 +435,14 @@ class Book:
                     if len(q) >= 8:
                         parts.append(f"{nm}: n{len(q)} {self.stats(q)[0]:+.1f}")
                 say("      " + " | ".join(parts))
+                parts = []
+                for nm, reg in (("Asia+US", ("Asia", "US")), ("rest", ("EMEA", "Americas"))):
+                    q = [r for r in rows if is_new(r) and region(r[1]) in reg]
+                    if len(q) >= 8:
+                        m, lo, hi, p, _ = self.stats(q)
+                        parts.append(f"{nm}: n{len(q)} {m:+.1f} [{lo:+.1f};{hi:+.1f}]")
+                if parts:
+                    say("      NEW DATA  " + " | ".join(parts))
 
 
 def first_true(mask):
@@ -500,6 +609,31 @@ def best_rules(e, bk, metar, window, tag="BEST"):
         bk.add(f"{tag} spread<={s}", e, min(y[i], n[i]), won, t[i], extra=("No " + e["lab"][up[i]]) if take_no else ("Yes " + e["lab"][lead[i]]))
 
 
+def price_rules(e, bk, window):
+    """«Максимум уже достигнут» без METAR: все корзины холоднее лидера продаются не дороже 0.2 цента."""
+    if window is None:
+        return
+    t = e["t"]
+    lead, _, _ = neighbour(e, 0)
+    c = np.arange(len(t))
+    ya, na = e["ay"][lead, c], e["an"][lead, c]
+    cold = np.where(np.arange(len(e["ay"]))[:, None] < lead, np.nan_to_num(e["ay"], nan=0), 0).max(axis=0)
+    ok = ~np.isnan(ya) & ~np.isnan(na) & (ya >= REACH_ASK[0]) & (ya < REACH_ASK[1]) & (t >= window[0]) & (t < window[1]) & (cold <= .25)
+    for s in (5, 8):
+        i = first_true(ok & (np.where(ok, ya + na - 100, 999) <= s + .05))
+        if i is not None:
+            bk.add(f"PRICE spread<={s}", e, ya[i], e["win"] == lead[i], t[i], extra=e["lab"][lead[i]])
+
+
+def station_check(e, metar, chk, low=False):
+    """Попал ли максимум (минимум) METAR за сутки в выигравшую корзину -- проверка, что станция та самая."""
+    m, v = metar.get((e["ic"], e["d"]), ((), ()))
+    if len(m) >= 18 and m[0] <= 180 and m[-1] >= 1260:
+        a = chk[("min" if low else "max", e["ic"])]
+        a[0] += int(bucket_of(e, v.min() if low else v.max()) == e["win"])
+        a[1] += 1
+
+
 LAGS = (0, 2, 4, 6, 8, 10, 15, 20, 30, 45, 60)
 
 
@@ -518,9 +652,9 @@ def speed_rules(e, metar, speed):
                 continue
             y, no = e["ay"][b[i], j], e["an"][b[i - 1], j]
             if y == y and 2 <= y < 98:
-                speed[("new", lag)].append((e["d"], y, 100.0 * (e["win"] == b[i]) - y - fee(y)))
+                speed[("new", lag)].append((e["ic"], y, 100.0 * (e["win"] == b[i]) - y - fee(y)))
             if no == no and no < 99.5:
-                speed[("old", lag)].append((e["d"], no, 100.0 * (e["win"] != b[i - 1]) - no - fee(no)))
+                speed[("old", lag)].append((e["ic"], no, 100.0 * (e["win"] != b[i - 1]) - no - fee(no)))
 
 
 def lead_rules(e, bk):
@@ -580,6 +714,8 @@ def ahead_rules(e, bk):
 # ───────────────────────── запуск ─────────────────────────
 def run(data, out, sets):
     facts, metar = load_facts(data), load_metar()
+    SEEN_CITIES.update(k[0] for k in metar)
+    metar = add_metar_csv(metar, os.path.join(out, "metar"))
     folder = os.path.join(out, "pack")
     lines = []
 
@@ -587,7 +723,8 @@ def run(data, out, sets):
         lines.append(s)
         print(s, flush=True)
 
-    say(f"facts: {len(facts)}  metar station-days: {len(metar)}")
+    say(f"facts: {len(facts)}  metar station-days: {len(metar)}  stations {len({k[0] for k in metar})}  last day {max((k[1] for k in metar), default='-')}")
+    chk = defaultdict(lambda: [0, 0])
     bk, bk1, cal, nev, nev1, arb, speed = Book(), Book(), defaultdict(list), defaultdict(int), defaultdict(int), {}, defaultdict(list)
     for nm in ("YES", "NO"):
         for lim in (1, 2, 3):
@@ -610,6 +747,8 @@ def run(data, out, sets):
                 reach_rules(e, bk, metar, solar_window(e, 750, 930), tag="NOON")
                 best_rules(e, bk, metar, (780, 1080))
                 best_rules(e, bk, metar, solar_window(e, 750, 930), tag="BEST-NOON")
+                price_rules(e, bk, solar_window(e, 750, 930))
+                station_check(e, metar, chk)
                 if name == "max1":      # лимитные заявки и задержки честно видны только на минутных ценах
                     reach_rules(e, bk1, metar, (780, 1080))
                     speed_rules(e, metar, speed)
@@ -618,8 +757,23 @@ def run(data, out, sets):
             else:
                 ceil_rules(e, bk, cal, nev, step=-1, h0=4, h1=8, tag="FLOOR")
                 reach_rules(e, bk, metar, (300, 600), low=True, tag="REACHMIN")
+                station_check(e, metar, chk, low=True)
         say(f"{name:6s} days {len(days):3d} {min(days, default='-')} .. {max(days, default='-')}  cities {len(icaos):3d}  "
             f"events {stat['events']} used {stat['used']} no_fact {stat['no_fact']} no_order {stat['no_order']} unclear {stat['fact_unclear']}  {time.time() - t0:.0f}s")
+
+    # станции, по которым рынок явно считается иначе, из правил с METAR убираем
+    wrong = {k for k, (a, n) in chk.items() if n >= 5 and a < STATION_OK * n}
+    for kind in ("max", "min"):
+        a, n = (sum(v[i] for k, v in chk.items() if k[0] == kind) for i in (0, 1))
+        if n:
+            say(f"station check {kind}: METAR extreme is in the winning bucket on {100 * a / n:.1f}% of {n} city-days; dropped: "
+                + (", ".join(f"{k[1]} {chk[k][0]}/{chk[k][1]}" for k in sorted(wrong) if k[0] == kind) or "none"))
+    for b in (bk, bk1):
+        for rule, rows in b.tr.items():
+            if rule.startswith(("REACH", "NOON", "BEST")):
+                b.tr[rule] = [r for r in rows if ("min" if rule.startswith("REACHMIN") else "max", r[1]) not in wrong]
+    for k in speed:
+        speed[k] = [r for r in speed[k] if ("max", r[0]) not in wrong]
 
     bk.table("REACH: buy Yes of the leader already reached by METAR, 13-18 local, ask 50-96 (beyond / cooling = control groups; "
              "sum = all Yes asks minus 100)",
@@ -628,6 +782,8 @@ def run(data, out, sets):
              [f"NOON{x} {f}" for x in ("", " beyond") for f in ("spread<=3", "spread<=5", "spread<=8", "sum<=5", "sum<=8")], say)
     bk.table("BEST: the cheaper of two bets on 'no further warming': Yes of the leader or No one step above",
              [f"{x} spread<={s}" for x in ("BEST", "BEST-NOON") for s in (3, 5, 8)], say)
+    bk.table("PRICE: same as NOON without METAR -- every bucket colder than the leader is offered at 0.2c or less",
+             [f"PRICE spread<={s}" for s in (5, 8)], say)
     bk1.table("REACH on 1-min data only: entry delay", [f"REACH spread<=5{x}" for x in ("", " lag1m", " lag3m", " lag10m")], say)
     bk.table("REACHMIN: mirror rule for min markets, 5-10 local", [f"REACHMIN{x} spread<={s}" for x in ("", " beyond") for s in (3, 5, 8)], say)
     if speed:
@@ -663,16 +819,22 @@ def run(data, out, sets):
             ev, mins, best = arb[(nm, lim)]
             say(f"{nm:3s} edge>={lim}c  events {ev:4d}  minutes {mins:6d} of {arb.get((nm, 'minutes'), 0)}  median best edge {np.median(best) if best else 0:.1f}c")
 
-    say("\n== VERDICT (go = lower bound above zero and every period positive)")
-    for rule in ("REACH spread<=5", "REACH spread<=8", "NOON spread<=5", "NOON spread<=8", "BEST spread<=5", "BEST-NOON spread<=5", "CEIL spread<=3", "CEIL spread<=4", "LEAD US from 13h spread<=5", "BOT first touch 73-80"):
-        rows = bk.tr.get(rule, [])
-        if len(rows) < 100:
-            say(f"{rule:34s} not enough trades: {len(rows)}")
+    say("\n== VERDICT on new data (days and cities that were not used to find the rules), Asia + US")
+    say("GO = 100+ trades, mean at least +1.5c and the lower 90% bound above zero; NO-GO = 100+ trades and mean not above zero")
+    for rule in ("NOON spread<=5", "NOON spread<=8", "REACH spread<=5", "BEST-NOON spread<=5", "PRICE spread<=5", "CEIL spread<=4"):
+        rows = [r for r in bk.tr.get(rule, []) if is_new(r) and region(r[1]) in ("Asia", "US")]
+        head = ("MAIN RULE  " if rule == "NOON spread<=5" else "           ") + f"{rule:22s}"
+        if len(rows) < 8:
+            say(f"{head} UNCLEAR  trades {len(rows)}")
             continue
-        m, lo, hi, p, _ = bk.stats(rows)
-        per = [bk.stats(q)[0] for _, a, b in PERIODS for q in [[r for r in rows if a <= r[0] <= b]] if len(q) >= 30]
-        good = lo > 0 and all(x > 0 for x in per)
-        say(f"{rule:34s} {'GO' if good else 'NO-GO'}  pnl {m:+.2f}c  lower bound {lo:+.2f}c  periods {' '.join(f'{x:+.1f}' for x in per)}")
+        m, lo, hi, _, _ = bk.stats(rows)
+        low90 = bk.stats(rows, reps=4000, q=10)[1]
+        word = "UNCLEAR" if len(rows) < 100 else "GO" if m >= 1.5 and low90 > 0 else "NO-GO" if m <= 0 else "UNCLEAR"
+        say(f"{head} {word:7s}  trades {len(rows):4d}  mean {m:+.2f}c  95% [{lo:+.2f};{hi:+.2f}]  lower 90% bound {low90:+.2f}c")
+    rows = bk.tr.get("BOT first touch 73-80", [])
+    if len(rows) >= 100:
+        m, lo, hi, _, _ = bk.stats(rows)
+        say(f"CURRENT BOT ENTRY 73-80, all days and cities: {'LOSES' if hi < 0 else 'EARNS' if lo > 0 else 'UNCLEAR'}  trades {len(rows)}  mean {m:+.2f}c  95% [{lo:+.2f};{hi:+.2f}]")
 
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "report.txt"), "w", encoding="utf-8") as f:
@@ -692,6 +854,8 @@ def main():
     ap.add_argument("--since", default="", help="упаковывать дни с этой даты")
     ap.add_argument("--sets", default=",".join(SETS), help="наборы данных через запятую")
     ap.add_argument("--no-pack", action="store_true", help="только таблицы по уже упакованным дням")
+    ap.add_argument("--no-net", action="store_true", help="не докачивать METAR")
+    ap.add_argument("--metar-url", default=IEM)
     a = ap.parse_args()
     out = a.out or os.path.join(a.data, "edge_lab")
     sets = [s for s in a.sets.split(",") if s in SETS]
@@ -701,6 +865,8 @@ def main():
         for k in [k for k in SETS if k not in sets]:
             SETS.pop(k)
         pack_all(a.data, out, a.since)
+    if not a.no_net:
+        fetch_metar(os.path.join(out, "metar"), a.metar_url)
     run(a.data, out, sets)
 
 
