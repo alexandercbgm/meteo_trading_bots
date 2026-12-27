@@ -796,7 +796,7 @@ function chart4(s, all) {
 
 /* ───── факт: реальные сделки бота (DATA.live), пересчитанные на лот бэктеста, чтобы сравнивать напрямую ───── */
 const LIVE = DATA.live || [];
-const LOT = DATA.lot || 1, SB = DATA.startBalance || 100;      // контрактов на сделку в бэктесте и стартовый баланс
+const LOT = DATA.lot || 1;      // контрактов на сделку в бэктесте
 const CT = LOT === 1 ? '1 контракт' : `${LOT} конт.`;
 const liveC = t => t.pnl / (t.lot || 1) * LOT;                 // результат реальной сделки, пересчитанный на LOT контрактов, $
 const liveOf = (city, p) => LIVE.filter(t => sel.has(t.c) && (city === null || t.c === city) && inP(t, p));
@@ -810,14 +810,19 @@ const WIN = e => e.pair ? e.win : NO ? (e.res !== null && e.res !== 'hit') : e.r
 const pnlE = e => e.pair ? (e.pp / 100 - (e.legs || 2) * fee()) * LOT
   : ((WIN(e) ? (100 - PX(e)) : -PX(e)) / 100 - fee()) * LOT;   // покупка всегда по фактическому ask
 
-/* Показатели как в старых отчётах: сделки, баланс, P&L, макс. просадка (по балансу на конец дня, от пика). */
-function btStats(items, dateOf, pnlOf, hitOf, cityOf) {
-  const byDay = {}; items.forEach(x => { byDay[dateOf(x)] = (byDay[dateOf(x)] || 0) + pnlOf(x); });
-  let bal = SB, peak = SB, dd = 0, ddPct = 0;
+/* Показатели: сделки, депозит, баланс, P&L, просадка ниже 0, макс. просадка (по балансу на конец дня, от пика).
+   Депозит -- максимальная за период сумма позиций, открытых за один день (цена покупки x контракты, без комиссии);
+   с него стартует баланс, от него считается доходность в %. */
+function btStats(items, dateOf, pnlOf, hitOf, cityOf, costOf) {
+  const byDay = {}, costDay = {};
+  items.forEach(x => { const d = dateOf(x); byDay[d] = (byDay[d] || 0) + pnlOf(x); costDay[d] = (costDay[d] || 0) + costOf(x); });
+  const dep = Math.max(0, ...Object.values(costDay)) || 1;
+  let cum = 0, low = 0, peak = 0, dd = 0, ddPct = 0;
   Object.keys(byDay).sort().forEach(d => {
-    bal += byDay[d]; if (bal > peak) peak = bal;
-    if (peak - bal > dd) { dd = peak - bal; ddPct = peak ? dd / peak * 100 : 0; }
+    cum += byDay[d]; low = Math.min(low, cum); if (cum > peak) peak = cum;
+    if (peak - cum > dd) { dd = peak - cum; ddPct = dd / (dep + peak) * 100; }
   });
+  const bal = dep + cum;
   // Макс. серия промахов -- внутри одного города (по датам); в общей строке -- самая длинная из городов, с названием
   const byCity = {}; items.forEach(x => (byCity[cityOf ? cityOf(x) : ''] ||= []).push(x));
   let maxStreak = 0, streakCities = [];
@@ -828,22 +833,26 @@ function btStats(items, dateOf, pnlOf, hitOf, cityOf) {
   });
   if (Object.keys(byCity).length < 2) streakCities = [];
   const wins = items.filter(hitOf).length;
-  return {n: items.length, wins, bal, pnl: bal - SB, pct: (bal - SB) / SB * 100, dd, ddPct, maxStreak, streakCities: streakCities.sort()};
+  return {n: items.length, wins, dep, bal, pnl: cum, pct: cum / dep * 100, ddz: -low, ddzPct: -low / dep * 100, dd, ddPct,
+    maxStreak, streakCities: streakCities.sort()};
 }
 function statsRow(label, st, full) {
   if (!st.n) return `<div class="row"><span class="lbl">${label}:</span><span class="note">нет сделок</span></div>`;
   const c = st.pnl >= 0 ? 'g' : 'r', sign = st.pnl >= 0 ? '+' : '';
   return `<div class="row"><span class="lbl">${label}:</span><span>Сделок: <b>${st.n}</b></span>` +
     `<span>Выигрышей: <b>${st.wins} (${Math.round(100 * st.wins / st.n)}%)</b></span>` +
-    `<span>Баланс: <b>$${st.bal.toFixed(2)}</b></span>` +
+    `<span title="Максимальная за период сумма позиций, открытых за один день">Депозит: <b>$${st.dep.toFixed(2)}</b></span>` +
+    `<span>Баланс: <b>${st.bal < 0 ? '−' : ''}$${Math.abs(st.bal).toFixed(2)}</b></span>` +
     `<span>P&amp;L: <b class="${c}">${money(st.pnl)} (${sign}${st.pct.toFixed(1)}%)</b></span>` +
-    (full ? `<span>Макс. просадка: <b>$${st.dd.toFixed(2)} (${st.ddPct.toFixed(1)}%)</b></span>` +
+    (full ? `<span title="Насколько накопленный результат опускался ниже нуля (ниже депозита)">Просадка ниже 0: <b>$${st.ddz.toFixed(2)} (${st.ddzPct.toFixed(1)}%)</b></span>` +
+            `<span>Макс. просадка: <b>$${st.dd.toFixed(2)} (${st.ddPct.toFixed(1)}%)</b></span>` +
             `<span>Макс. серия промахов: <b>${st.maxStreak}</b>` +
             (st.streakCities.length ? ` (${st.streakCities.slice(0, 3).join(', ')}${st.streakCities.length > 3 ? ` и ещё ${st.streakCities.length - 3}` : ''})` : '') +
             `</span>` : '') + `</div>`;
 }
-const btS = evs => btStats(evs, e => e.d, pnlE, WIN, e => e.city);
-const liveS = live => btStats(live, t => t.d, liveC, t => t.hit, t => t.c);
+const costE = e => PX(e) / 100 * LOT;   // сумма позиции, $
+const btS = evs => btStats(evs, e => e.d, pnlE, WIN, e => e.city, costE);
+const liveS = live => btStats(live, t => t.d, liveC, t => t.hit, t => t.c, t => (t.p || 0) / 100 * LOT);
 const okNo = (x, r) => x !== null && x !== undefined && x >= r.nlo && x <= r.nhi;
 const inRng = (e, r) => e.favp !== null && e.favp >= r.lo && e.favp <= r.hi &&   // дешевле От / дороже До — не покупаем
   (e.pair === 'yes3' ? e.cost >= r.nlo && e.cost <= r.nhi : e.pair === 'yes' ? e.yes2 !== null : (!NO || (okNo(e.nop, r) && (e.pair !== 'no' || okNo(e.nop2, r)))));
@@ -962,7 +971,7 @@ function portfolioCurve(k, evs, live, hour) {
   note.textContent = `Итоговая кривая по выбранным городам: бэктест ${money(bt.cum)} за ${evs.length} сделок` +
     (live.length ? `, факт ${money(lv.cum)} за ${live.length} сделок (на ${CT}).` : '; реальных сделок бота за период пока нет.') +
     (live.length ? ' Сравнение показывает, насколько живая торговля (цена исполнения, пропущенные минуты, задержки) отличается от бэктеста.' : '') +
-    ` Баланс и просадка считаются от стартового баланса $${SB} по балансу на конец каждого дня; P&L — на ${CT} за сделку.`;
+    ` Депозит — максимальная за период сумма позиций, открытых за один день; баланс стартует с него, доходность в % считается от него; просадки — по балансу на конец каждого дня; P&L — на ${CT} за сделку.`;
 }
 
 function drawCurve(ids, c, pnl, ok, label) {
@@ -984,7 +993,7 @@ function drawCurve(ids, c, pnl, ok, label) {
   document.getElementById(ids.note).textContent = `Выигрышей ${wins} из ${arr.length} (${Math.round(100 * wins / arr.length)}%), макс. просадка от пика ${money(-dd)}. Кривая — накопленный результат по датам событий; зелёные точки — выигрыши, красные — проигрыши.` +
     (ids.live ? (live.length ? ` Оранжевая линия — факт: ${live.length} реальных сделок бота, ${money(lv.cum)} на ${CT}.` : ' Реальных сделок бота по городу за период пока нет.') : '');
   const stEl = document.getElementById(ids.stats);
-  if (stEl) stEl.innerHTML = statsRow('Бэктест', btStats(arr, e => e.d, pnl, WIN, e => e.city), true) + (live.length ? statsRow('Факт', liveS(live), true) : '');
+  if (stEl) stEl.innerHTML = statsRow('Бэктест', btStats(arr, e => e.d, pnl, WIN, e => e.city, costE), true) + (live.length ? statsRow('Факт', liveS(live), true) : '');
   panel.hidden = false;
   const liveTr = live.length ? [{type: 'scatter', mode: 'lines+markers', name: 'Факт', x: lv.xs, y: lv.ys, line: {shape: 'hv', width: 2, color: LIVE_COLOR},
     marker: {size: 6}, hoverinfo: 'text', text: [`старт`].concat(live.map(t => `${t.d} · факт: ${t.b} по ${t.p}¢, лот ${t.lot}<br>${t.hit ? 'выигрыш' : 'проигрыш'} ${money(t.pnl)} (${money(liveC(t))} на ${CT})`))}] : [];

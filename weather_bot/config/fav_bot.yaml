@@ -36,6 +36,7 @@ min_market:                     # рынки минимальной темпер
 reports:
   enabled: true
   since: "2026-12-06"           # минутные данные с этой даты
+  lot: 1                        # контрактов на сделку в бэктестах отчётов
   bt_hours: "0"                 # разделы бэктеста в отчётах (часы входа по местному времени); после раздела 0:00 -- «после N промахов»
   no_bt_hours: "0,6,12"         # слоты отчётов No
   all_cities_file: "fav_minute_report_all_max.html"   # в config.paths.report_dir

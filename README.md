@@ -96,6 +96,10 @@ wait for a hit (✓), then N misses (✗) in a row; on the next day (N+1) buy th
 is within From–To, then wait for a ✓ and N ✗ again, whatever the result. With "Продлевать серию"
 a ✗ on N+1 (lost, or not bought because of the price) keeps trying on N+2, N+3, … until the first ✓.
 N is a slider (1–10); the series runs over the whole history, trades are shown for the chosen period.
+Backtests use 1 contract per trade (`reports.lot`). The stats deposit is the largest total cost of
+positions opened on one day within the period (4 buys at 75¢ on one day = $3); the balance starts
+from it and the % return is P&L / deposit. "Просадка ниже 0" (how far the cumulative P&L went below
+zero) is shown before the usual peak-to-trough drawdown.
 
 - `data_mining/reports/fav_minute_report_all_max.html` — all cities;
 - `data_mining/reports/fav_minute_report_bot_max.html` — the bot's cities
