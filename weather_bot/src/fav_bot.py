@@ -358,7 +358,7 @@ class FavBot:
         report_dir = self.config.paths.report_dir
         common = [sys.executable, "-m", "src.fav_minute_report", "--data", self.config.paths.data_dir,
                   "--since", str(rcfg.since),
-                  "--start-hour", "0", "--bt-hours", str(getattr(rcfg, "bt_hours", None) or "0,12"),
+                  "--start-hour", "0", "--bt-hours", str(getattr(rcfg, "bt_hours", None) or "0"),
                   "--lo", str(self.monitor.low), "--hi", str(self.monitor.high),
                   "--lot", str(self.fb.strategy.lot_size), "--start-balance", str(self.trading_engine.account_balance)]
         base = common + ["--clob-dir", self.fb.minute_miner.output_dir, "--kind", "max"]

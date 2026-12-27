@@ -553,11 +553,17 @@ const sel = new Set(PRE ? CITIES.filter(c => PRE.has(c)) : CITIES);
 // режим слота: какую корзину берём (0-2 -- место по ask Yes, 3-4 -- пара соседних: самая дорогая + её более дорогой сосед)
 const RANK_TXT = ['самая дорогая Yes', '2-я по цене Yes', '3-я по цене Yes', 'пара соседних: Yes на обе', 'пара соседних: No на обе',
   'три самые дорогие Yes'];   // 5 -- Yes на три самые дорогие корзины, сумма их ask -- в диапазоне второй строки бегунков
-const BT = (DATA.bts || []).map((b, i) => ({k: 1 + i, i, h: b.h, p: '30', view: 'box', date: null, B: [], skipped: [], st: true, ahead: 0, rank: 0, ties: 0,
+const BT = (DATA.bts || []).map((b, i) => ({i, h: b.h, p: '30', view: 'box', date: null, B: [], skipped: [], st: true, ahead: 0, rank: 0, ties: 0,
   rng: {lo: DATA.thr, hi: DATA.hi, nlo: DATA.noLo ?? 0, nhi: DATA.noHi ?? 100}, city: null}));
+// альтернативная стратегия «после N промахов» -- раздел сразу после раздела 0:00 (или первого), на тех же данных
+if (!NO && BT.length) {
+  const j = Math.max(0, BT.findIndex(s => s.h === 0));
+  BT.splice(j + 1, 0, {...BT[j], rng: {...BT[j].rng}, B: [], skipped: [], alt: true, N: 2, ext: false});
+}
+BT.forEach((s, i) => s.k = i + 1);
 const BT_HTML = s => `
 <div class="card">
-  <h2>${s.k}. ${SLOT ? `No по цене Yes в слоте ${s.h}:00` : `Доходность простого бэктеста по городам при входе с ${s.h}:00`}</h2>
+  <h2>${s.k}. ${SLOT ? `No по цене Yes в слоте ${s.h}:00` : s.alt ? `Альтернативная стратегия: покупка после N промахов подряд (вход с ${s.h}:00)` : `Доходность простого бэктеста по городам при входе с ${s.h}:00`}</h2>
   <div class="ctl">
     <label>Период: <select id="p${s.k}" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
     ${SLOT ? `<label>Когда: <select id="w${s.k}"><option value="0" selected>в день события</option><option value="1">за 1 день</option><option value="2">за 2 дня</option></select></label>
@@ -568,7 +574,10 @@ const BT_HTML = s => `
       <span class="note">¢</span></span>`}
     <label ${SLOT ? 'hidden' : ''} title="Если к старту корзина уже стоит не дешевле От — входим по первой доступной цене старта. Если галочка снята — такие дни не покупаем.">
       <input type="checkbox" id="st${s.k}" checked> входить на старте (${s.h}:00), если уже ≥ От</label>
+    ${s.alt ? `<label>N промахов: <input type="range" id="n${s.k}" min="1" max="10" step="1" value="${s.N}"> <b id="nv${s.k}">${s.N}</b></label>
+    <label title="После неудачи на N+1 (или если на N+1 не купили по цене, а был промах) пытаемся купить и на N+2, N+3 … пока идут промахи, до первого попадания."><input type="checkbox" id="ex${s.k}"> Продлевать серию</label>` : ''}
   </div>
+  ${s.alt ? `<p class="note"><b>Стратегия.</b> По каждому городу идём по дням с событием (фаворит — корзина, первой с ${s.h}:00 достигшая От; ✓ — фаворит сыграл, ✗ — промах; итог дня считается независимо от того, купили мы или нет). Ждём ✓, затем N ✗ подряд после неё; на следующий день (N+1) покупаем фаворита, если его ask в диапазоне От–До (и вход на старте разрешён галочкой). После N+1 — независимо от результата и от того, купили ли, — снова ждём ✓ и N ✗. С галочкой «Продлевать серию»: если на N+1 был ✗ (проиграли или не купили по цене), пытаемся купить и на N+2, N+3 … пока идут ✗; первая ✓ обрывает серию, и отсчёт N ✗ начинается от неё. Дни без события серию не прерывают; серия считается по всей истории, а сделки показываются за выбранный период.</p>` : ''}
   ${NO ? `<div class="ctl"><span class="rng"><span class="note">Цена Yes${SLOT ? ' корзины' : ' фаворита'}:</span>
       <label>От <input type="range" id="lo${s.k}" min="0" max="100" step="1" value="${DATA.thr}"> <b id="lov${s.k}">${DATA.thr}</b>¢</label>
       <label>До <input type="range" id="hi${s.k}" min="0" max="100" step="1" value="${DATA.hi}"> <b id="hiv${s.k}">${DATA.hi}</b>¢</label></span>
@@ -588,7 +597,7 @@ const BT_HTML = s => `
   </div>
   <div id="c${s.k}" class="plot" style="height:480px"></div>
   <p class="note" id="note${s.k}"></p>
-  ${NO ? '' : SUB_HTML(s)}
+  ${NO || s.alt ? '' : SUB_HTML(s)}
 </div>`;
 // графики k.1-k.4 раздела: те же сделки, что в бэктесте раздела (период, города, От/До, вход на старте)
 const SUB_HTML = s => `
@@ -608,7 +617,7 @@ const SUB_HTML = s => `
   <p class="note" id="note${s.k}_4"></p>`;
 document.getElementById('btcards').innerHTML = BT.map(BT_HTML).join('');
 // линия факта (реальные сделки бота) -- в разделе, где час старта совпадает с часом бота (--start-hour)
-const btLive = s => !NO && s.h === DATA.startHour && (DATA.onlyBacktest || LIVE.length > 0);
+const btLive = s => !NO && !s.alt && s.h === DATA.startHour && (DATA.onlyBacktest || LIVE.length > 0);
 const cfg = {displaylogo: false, responsive: true};
 const dayNum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
 if (SLOT) DATA.maxDate = SLOT_GROUPS.map(g => g.d).sort().pop() || '';
@@ -987,15 +996,32 @@ function drawCurve(ids, c, pnl, ok, label) {
 }
 function renderBtCurve(s) {   // кривая города в разделе бэктеста s
   if (!drawCurve({panel: `bt${s.k}`, title: `bttitle${s.k}`, note: `btnote${s.k}`, stats: `btstats${s.k}`, plot: `c${s.k}b`,
-    name: SLOT ? `Слот ${s.h}:00 (${RANK_TXT[s.rank]}, ${['в день события', 'за 1 день', 'за 2 дня'][s.ahead]})` : `Бэктест с ${s.h}:00`, src: s.B, p: s.p, live: btLive(s)},
+    name: SLOT ? `Слот ${s.h}:00 (${RANK_TXT[s.rank]}, ${['в день события', 'за 1 день', 'за 2 дня'][s.ahead]})` : s.alt ? `После ${s.N} промахов${s.ext ? ', с продлением' : ''}, с ${s.h}:00` : `Бэктест с ${s.h}:00`, src: s.B, p: s.p, live: btLive(s)},
     s.city, pnlE, e => e.res !== null && inRng(e, s.rng), favLabel)) s.city = null;
 }
 function chartBt(s) {
-  const B = btBuild((SLOT ? DATA.slotBts[s.ahead][s.i].r : DATA.bts[s.i].r) || [], s.rng.lo, s.st, s.rank);
+  const B = btBuild((SLOT ? DATA.slotBts[s.ahead][s.i].r : DATA.bts[s.i].r) || [], s.rng.lo, s.alt || s.st, s.rank);
+  if (s.alt) Object.assign(B, altPick(B.evs, s));
   s.B = B.evs; s.ties = B.ties;
   backtestBars({src: B.evs, skipped: B.skipped, p: s.p, r: s.rng, plot: `c${s.k}`, note: `note${s.k}`, hour: s.h, allowStart: s.st, ahead: s.ahead, rank: s.rank, ties: B.ties, live: btLive(s),
     onClick: c => { s.city = c; renderBtCurve(s); }, after: () => renderBtCurve(s)});
-  if (!NO) subCharts(s);
+  if (!NO && !s.alt) subCharts(s);
+}
+// «после N промахов»: evs -- все дни с событием (включая входы на старте); возвращает купленные и не купленные из-за старта
+function altPick(evs, s) {
+  const by = {}, buy = [], skipped = [];
+  evs.forEach(e => (by[e.city] ||= []).push(e));
+  Object.values(by).forEach(arr => {
+    arr.sort((a, b) => a.d.localeCompare(b.d));
+    let wait = true, m = 0;   // wait -- ждём ✓; m -- ✗ подряд после неё
+    arr.forEach(e => {
+      if (!wait && m >= s.N && inRng(e, s.rng)) (s.st || !e.start ? buy : skipped).push(e);
+      if (e.res === null) return;
+      if (e.res === 'hit') { wait = false; m = 0; }
+      else if (!wait) { if (m < s.N) m++; else if (!s.ext) wait = true; }
+    });
+  });
+  return {evs: buy, skipped};
 }
 function subCharts(s) {
   const all = s.B.filter(e => sel.has(e.city) && inRng(e, s.rng));
@@ -1060,7 +1086,7 @@ BT.forEach(s => {
     el.oninput = () => { out.textContent = el.value; };
     el.onchange = () => { s.rng[f] = +el.value; chartBt(s); };
   });
-  if (!NO) {
+  if (!NO && !s.alt) {
     const v = document.getElementById(`v${s.k}`), dsel = document.getElementById(`dsel${s.k}`);
     const all = () => s.B.filter(e => sel.has(e.city) && inRng(e, s.rng));
     v.onchange = () => { s.view = v.value; v.blur(); chart1(s, all()); };
@@ -1069,6 +1095,12 @@ BT.forEach(s => {
     document.getElementById(`prev${s.k}`).onclick = () => step(-1);
     document.getElementById(`next${s.k}`).onclick = () => step(1);
     dsel.onchange = () => { s.date = dsel.value; chart1(s, all()); };
+  }
+  if (s.alt) {
+    const n = document.getElementById(`n${s.k}`), nv = document.getElementById(`nv${s.k}`), ex = document.getElementById(`ex${s.k}`);
+    n.oninput = () => { nv.textContent = n.value; };
+    n.onchange = () => { s.N = +n.value; chartBt(s); };
+    ex.onchange = () => { s.ext = ex.checked; chartBt(s); };
   }
   document.getElementById(`btclose${s.k}`).onclick = () => { s.city = null; document.getElementById(`bt${s.k}`).hidden = true; };
 });
