@@ -11,6 +11,7 @@ edge_lab.py — проверка кандидатов в стратегии на
 Правила (все решения -- только по данным на момент входа, итог -- факт Polymarket, комиссия тейкера 0.01*p*(1-p)):
   REACH  -- днём покупаем Yes лидера, если его температура по METAR уже достигнута, термометр всё ещё у максимума и
             стакан узкий (рынок в этот момент переоценивает «ещё один градус»); рядом -- те же условия без «достигнут»;
+  NOON   -- то же правило, но окно не по местным часам, а по солнцу: 12:30-15:30 солнечного времени;
   CEIL   -- днём по местному времени покупаем No корзины на одну ступень ГОРЯЧЕЕ лидера (лидер -- самый дорогой Yes);
   CEIL-M -- то же лимитной заявкой: ждём, пока кто-то продаст No по нашей цене;
   FLOOR  -- зеркально для рынков min: утром No корзины на ступень ХОЛОДНЕЕ лидера;
@@ -53,6 +54,11 @@ SETS = {
 FACTS = {"max": "polymarket_gamma", "min": "polymarket_gamma_min"}
 METAR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edge_lab_metar.npz")
 METAR_DELAY = 10                    # минут от наблюдения до появления METAR в открытых источниках
+# долгота аэропортов: солнечное время отличается от местных часов на величину до двух часов (Мадрид)
+LON = {"KLGA": -73.9, "KLAX": -118.4, "KORD": -87.9, "KDAL": -96.9, "KMIA": -80.3, "KHOU": -95.3, "KSFO": -122.4, "KSEA": -122.3,
+       "KATL": -84.4, "KBKF": -104.8, "KAUS": -97.7, "MMMX": -99.1, "EGLC": 0.1, "EDDM": 11.8, "LEMD": -3.6, "EHAM": 4.8,
+       "EFHK": 25.0, "RKSI": 126.5, "RKPK": 128.9, "RJTT": 139.8, "ZSPD": 121.8, "ZUCK": 106.6, "ZUUU": 104.0, "WSSS": 104.0,
+       "VILK": 80.9, "WMKK": 101.7, "NZWN": 174.8, "SAEZ": -58.5, "SBGR": -46.5, "ZGGG": 113.3, "OEJN": 39.2, "LTFM": 28.7, "ZHCC": 113.8}
 FIELDS = ("by", "ay", "bn", "an")   # bid/ask Yes, bid/ask No; в файлах -- десятые доли цента, -1 -- цены нет
 PERIODS = (("A sep18-oct23", "0000", "2026-10-23"), ("B oct24-dec05", "2026-10-24", "2026-12-05"), ("C dec06-", "2026-12-06", "9999"))
 
@@ -201,7 +207,7 @@ def load_metar():
     z = np.load(METAR)
     st, t0 = [str(x) for x in z["stations"]], datetime.fromisoformat(str(z["t0"])).replace(tzinfo=timezone.utc)
     mins, temp, out = np.cumsum(z["dm"]), np.cumsum(z["t"].astype(np.int32)) / 10, defaultdict(lambda: ([], []))
-    tz = [ZoneInfo(CITIES.get(x, {}).get("tz", "Asia/Shanghai")) for x in st]     # снятый с торгов ZHCC -- по Шанхаю
+    tz = [city_tz(x) for x in st]
     for i, m, t in zip(z["s"], mins, temp):
         x = (t0 + timedelta(minutes=int(m))).astimezone(tz[i])
         a = out[(st[i], x.strftime("%Y-%m-%d"))]
@@ -409,9 +415,26 @@ def bucket_of(e, x):
 REACH_ASK = (50, 96)
 
 
-def reach_rules(e, bk, metar, low=False, h0=13, h1=18, tag="REACH"):
+def city_tz(ic):
+    return ZoneInfo(CITIES.get(ic, {}).get("tz", "Asia/Shanghai"))     # снятый с торгов ZHCC -- по Шанхаю
+
+
+def solar_window(e, a, b):
+    """Местные минуты суток, соответствующие солнечному времени a-b (в минутах); None -- долгота неизвестна."""
+    if e["ic"] not in LON:
+        return None
+    x = datetime.fromisoformat(e["d"] + "T14:00")
+    g = 2 * np.pi * (x.timetuple().tm_yday - 81) / 364
+    eot = 9.87 * np.sin(2 * g) - 7.53 * np.cos(g) - 1.5 * np.sin(g)
+    shift = LON[e["ic"]] * 4 + eot - x.replace(tzinfo=city_tz(e["ic"])).utcoffset().total_seconds() / 60
+    return a - shift, b - shift
+
+
+def reach_rules(e, bk, metar, window, low=False, tag="REACH"):
     """Yes лидера, чья температура уже достигнута, а термометр ещё у максимума; для сравнения -- лидер выше максимума и
-    лидер при уже остывающем воздухе."""
+    лидер при уже остывающем воздухе. window -- местные минуты суток [от, до)."""
+    if window is None:
+        return
     b, away = metar_state(e, metar, low)
     if (b < 0).all():
         return
@@ -419,7 +442,7 @@ def reach_rules(e, bk, metar, low=False, h0=13, h1=18, tag="REACH"):
     lead, _, _ = neighbour(e, 0)
     c = np.arange(len(t))
     ya, na = e["ay"][lead, c], e["an"][lead, c]
-    ok = ~np.isnan(ya) & ~np.isnan(na) & (ya >= REACH_ASK[0]) & (ya < REACH_ASK[1]) & (t >= h0 * 60) & (t < h1 * 60) & (b >= 0)
+    ok = ~np.isnan(ya) & ~np.isnan(na) & (ya >= REACH_ASK[0]) & (ya < REACH_ASK[1]) & (t >= window[0]) & (t < window[1]) & (b >= 0)
     spr = np.where(ok, ya + na - 100, 999)
     over = np.nan_to_num(e["ay"].sum(axis=0) - 100, nan=999)      # сумма всех ask Yes сверх 100: стакан события целиком
     beyond = lead < b if low else lead > b
@@ -544,21 +567,24 @@ def run(data, out, sets):
             if name in ("max15", "max1"):
                 ceil_rules(e, bk, cal, nev)
                 lead_rules(e, bk)
-                reach_rules(e, bk, metar)
+                reach_rules(e, bk, metar, (780, 1080))
+                reach_rules(e, bk, metar, solar_window(e, 750, 930), tag="NOON")
                 if name == "max1":      # лимитные заявки и задержки честно видны только на минутных ценах
-                    reach_rules(e, bk1, metar)
+                    reach_rules(e, bk1, metar, (780, 1080))
                     speed_rules(e, metar, speed)
                     ceil_rules(e, bk1, defaultdict(list), nev1)
                     arb_rules(e, arb)
             else:
                 ceil_rules(e, bk, cal, nev, step=-1, h0=4, h1=8, tag="FLOOR")
-                reach_rules(e, bk, metar, low=True, h0=5, h1=10, tag="REACHMIN")
+                reach_rules(e, bk, metar, (300, 600), low=True, tag="REACHMIN")
         say(f"{name:6s} days {len(days):3d} {min(days, default='-')} .. {max(days, default='-')}  cities {len(icaos):3d}  "
             f"events {stat['events']} used {stat['used']} no_fact {stat['no_fact']} no_order {stat['no_order']} unclear {stat['fact_unclear']}  {time.time() - t0:.0f}s")
 
     bk.table("REACH: buy Yes of the leader already reached by METAR, 13-18 local, ask 50-96 (beyond / cooling = control groups; "
              "sum = all Yes asks minus 100)",
              [f"REACH{x} {f}" for x in ("", " beyond", " cooling") for f in ("spread<=3", "spread<=5", "spread<=8", "sum<=5", "sum<=8")], say)
+    bk.table("NOON: same rule, window 12:30-15:30 by the sun instead of the clock",
+             [f"NOON{x} {f}" for x in ("", " beyond") for f in ("spread<=3", "spread<=5", "spread<=8", "sum<=5", "sum<=8")], say)
     bk1.table("REACH on 1-min data only: entry delay", [f"REACH spread<=5{x}" for x in ("", " lag1m", " lag3m", " lag10m")], say)
     bk.table("REACHMIN: mirror rule for min markets, 5-10 local", [f"REACHMIN{x} spread<={s}" for x in ("", " beyond") for s in (3, 5, 8)], say)
     if speed:
@@ -595,7 +621,7 @@ def run(data, out, sets):
             say(f"{nm:3s} edge>={lim}c  events {ev:4d}  minutes {mins:6d} of {arb.get((nm, 'minutes'), 0)}  median best edge {np.median(best) if best else 0:.1f}c")
 
     say("\n== VERDICT (go = lower bound above zero and every period positive)")
-    for rule in ("REACH spread<=5", "REACH spread<=8", "CEIL spread<=3", "CEIL spread<=4", "LEAD US from 13h spread<=5", "BOT first touch 73-80"):
+    for rule in ("REACH spread<=5", "REACH spread<=8", "NOON spread<=5", "NOON spread<=8", "CEIL spread<=3", "CEIL spread<=4", "LEAD US from 13h spread<=5", "BOT first touch 73-80"):
         rows = bk.tr.get(rule, [])
         if len(rows) < 100:
             say(f"{rule:34s} not enough trades: {len(rows)}")
