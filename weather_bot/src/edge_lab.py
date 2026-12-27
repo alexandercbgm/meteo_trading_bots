@@ -92,40 +92,48 @@ class Prices(dict):
         return v
 
 
+def read_lines(path):
+    """Строки файла; оборванный архив или битые байты -- всё, что было до повреждения."""
+    try:
+        with open_text(path) as f:
+            yield from f
+    except (EOFError, OSError, UnicodeDecodeError) as e:
+        print(f"  {os.path.basename(path)}: damaged, used up to the break ({type(e).__name__})", flush=True)
+
+
 def pack_file(path, ahead, out):
     """Один сырой файл (сутки) -> npz: матрицы корзина x минута по каждой из четырёх цен. Возвращает число строк."""
     rows, meta, price, slots = {}, [], Prices(), {}
     ri, ti, vals = array("i"), array("h"), [array("h") for _ in FIELDS]
     cur, seen, n = None, {}, 0
-    with open_text(path) as f:
-        for line in f:
-            r = split_line(line, ahead)
-            if r is None:
+    for line in read_lines(path):
+        r = split_line(line, ahead)
+        if r is None:
+            continue
+        day, ic, k, slot, lab = r[:5]
+        t = slots.get(slot)
+        if t is None:
+            m = re.search(r"(\d{1,2}):(\d{2})", slot)
+            if not m:
                 continue
-            day, ic, k, slot, lab = r[:5]
-            t = slots.get(slot)
-            if t is None:
-                m = re.search(r"(\d{1,2}):(\d{2})", slot)
-                if not m:
-                    continue
-                t = slots[slot] = int(m.group(1)) * 60 + int(m.group(2))
-            # у отрицательных температур майнер теряет минус, и в событии бывают две корзины с одной подписью:
-            # различаем их по порядку внутри одной минуты
-            g = (ic, k, day, t)
-            if g != cur:
-                cur, seen = g, {}
-            occ = seen.get(lab, 0)
-            seen[lab] = occ + 1
-            key = (ic, k, day, lab, occ)
-            i = rows.get(key)
-            if i is None:
-                i = rows[key] = len(meta)
-                meta.append([ic, day, k, lab, occ])
-            ri.append(i)
-            ti.append(t)
-            for a, s in zip(vals, r[5:]):
-                a.append(price[s])
-            n += 1
+            t = slots[slot] = int(m.group(1)) * 60 + int(m.group(2))
+        # у отрицательных температур майнер теряет минус, и в событии бывают две корзины с одной подписью:
+        # различаем их по порядку внутри одной минуты
+        g = (ic, k, day, t)
+        if g != cur:
+            cur, seen = g, {}
+        occ = seen.get(lab, 0)
+        seen[lab] = occ + 1
+        key = (ic, k, day, lab, occ)
+        i = rows.get(key)
+        if i is None:
+            i = rows[key] = len(meta)
+            meta.append([ic, day, k, lab, occ])
+        ri.append(i)
+        ti.append(t)
+        for a, s in zip(vals, r[5:]):
+            a.append(price[s])
+        n += 1
     if not n:
         return 0
     ri, ti = np.frombuffer(ri, dtype=np.int32), np.frombuffer(ti, dtype=np.int16)
