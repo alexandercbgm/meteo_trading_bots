@@ -96,6 +96,7 @@ After the 0:00 section comes an **alternative strategy** section, "buy after N m
 chosen period; days outside the range are ignored), then per city waits for a hit (✓) and N misses
 (✗) in a row and buys the next trade (N+1); then waits for a ✓ and N ✗ again, whatever the result.
 With "Продлевать серию" a ✗ on N+1 keeps buying N+2, N+3, … until the first ✓. N is a slider (1–10).
+The start of the period counts as right after a ✓.
 Backtests use 1 contract per trade (`reports.lot`). The stats deposit is the largest total cost of
 positions opened on one day within the period (4 buys at 75¢ on one day = $3); the balance starts
 from it and the % return is P&L / deposit. "Просадка ниже 0" (how far the cumulative P&L went below
