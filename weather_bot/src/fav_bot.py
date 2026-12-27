@@ -368,7 +368,7 @@ class FavBot:
                             "--live-trades-dir", self.trading_engine.store.trading_dir, "--live-strategy", STRATEGY_SET,
                             "--out", os.path.join(report_dir, rcfg.bot_file)]),
         ]
-        if self.min_enabled and os.path.isdir(self.min_output_dir) and any(
+        if getattr(rcfg, "min_reports", False) and self.min_enabled and os.path.isdir(self.min_output_dir) and any(
                 f.endswith((".jsonl", ".jsonl.gz")) for f in os.listdir(self.min_output_dir)):
             base_min = common + ["--clob-dir", self.min_output_dir, "--facts-dir", self.min_actuals_dir, "--kind", "min"]
             jobs += [
@@ -387,7 +387,7 @@ class FavBot:
             base_no = common + ["--clob-dir", self.fb.minute_miner.output_dir, "--kind", "max", "--no-bets", "--no-slot",
                                 "--no-lo", num("no_lo", 0), "--no-hi", num("no_hi", 100)]
             base_no[base_no.index("--lo") + 1] = num("no_yes_lo", 0)
-            base_no[base_no.index("--bt-hours") + 1] = str(getattr(rcfg, "no_bt_hours", None) or "0,6,12")   # слоты отчёта No
+            base_no[base_no.index("--bt-hours") + 1] = str(getattr(rcfg, "no_bt_hours", None) or "0")   # слоты отчёта No
             base_no[base_no.index("--hi") + 1] = num("no_yes_hi", 100)
             jobs += [
                 ("no_all", base_no + ["--out", os.path.join(report_dir, getattr(rcfg, "no_all_cities_file", None)

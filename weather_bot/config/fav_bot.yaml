@@ -38,7 +38,8 @@ reports:
   since: "2026-12-06"           # минутные данные с этой даты
   lot: 1                        # контрактов на сделку в бэктестах отчётов
   bt_hours: "0"                 # разделы бэктеста в отчётах (часы входа по местному времени); после раздела 0:00 -- «после N промахов»
-  no_bt_hours: "0,6,12"         # слоты отчётов No
+  no_bt_hours: "0"              # слоты отчётов No
+  min_reports: false            # отчёты по min-рынкам (fav_minute_report_*_min.html) не строим
   all_cities_file: "fav_minute_report_all_max.html"   # в config.paths.report_dir
   bot_file: "fav_minute_report_bot_max.html"
   all_cities_file_min: "fav_minute_report_all_min.html"   # то же по рынкам min

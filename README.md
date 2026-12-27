@@ -108,23 +108,16 @@ zero) is shown before the usual peak-to-trough drawdown.
   curve. Live results come from the trade journals (`trades_*.jsonl`, strategy set
   `fav_threshold`, from `reports.since`) and are scaled to 1 contract (P&L / lot) so they
   compare directly with the backtest.
-- `data_mining/reports/fav_minute_report_all_min.html` and `fav_minute_report_bot_min.html` —
-  the same two reports for the min markets (min minute prices and min actuals; no live line,
-  since min signals are not traded). They are built only once min data exists.
+- Min-market reports (`fav_minute_report_*_min.html`) are no longer built (`reports.min_reports:
+  false`).
 - `data_mining/reports/fav_no_report_all_max.html` and `fav_no_report_bot_max.html` (all cities /
-  strategy cities) — the **No strategy** backtest (`--no-bets --no-slot`): in the slot of each
-  section (0:00, 6:00, 12:00 local; first snapshot within 30 minutes) take the bucket chosen in
-  "Корзина" (the most expensive, 2nd or 3rd by Yes ask) and buy its No at the ask, if the Yes ask
-  and the No ask are in their ranges (sliders, Yes left of No). "Пара соседних" takes the most
-  expensive bucket and its pricier temperature neighbour: Yes on both (wins if either one hits) or
-  No on both (+200 − cost if neither hits, +100 − cost if one does); the cost is the sum of the two
-  asks and the fee is charged for two contracts.
-  "Три самые дорогие Yes" buys Yes on the top three buckets when their summed ask is within the
-  second row of sliders (relabelled "Сумма трёх Yes"); wins +(100 − sum) if one of them hits,
-  fee for three contracts; a day where the 3rd and 4th buckets tie is skipped.
-  "When" in each section picks the day: the event day (minute prices) or 1 / 2 days before
-  (the `_ahead` prices, collected since 16.12.2026). A day where the chosen bucket ties with a
-  neighbour by Yes price is skipped. Defaults:
+  strategy cities) — the **No strategy** backtest (`--no-bets --no-slot`), one section at 0:00
+  (`reports.no_bt_hours`): in the slot (first snapshot within 30 minutes) take the most expensive
+  bucket by Yes ask and buy its No at the ask, if the Yes ask and the No ask are in their ranges
+  (sliders, Yes left of No); a day where the top two buckets tie by Yes price is skipped. "When"
+  picks the day: the event day (minute prices) or 1 / 2 days before (the `_ahead` prices, collected
+  since 16.12.2026). Below the curves, chart 1.1 shows the lengths of No-loss streaks (like 1.3 in the
+  minute report), built from the section's trades with its filters. Defaults:
   `reports.no_yes_lo/no_yes_hi` (0–100) and `no_lo/no_hi` (0–100); `reports.no_enabled: false`
   turns them off. No live line: the bot does not trade No.
 

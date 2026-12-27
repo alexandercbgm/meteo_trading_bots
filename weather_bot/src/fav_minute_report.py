@@ -566,8 +566,7 @@ const BT_HTML = s => `
   <h2>${s.k}. ${SLOT ? `No по цене Yes в слоте ${s.h}:00` : s.alt ? `Альтернативная стратегия: покупка после N промахов подряд (вход с ${s.h}:00)` : `Доходность простого бэктеста по городам при входе с ${s.h}:00`}</h2>
   <div class="ctl">
     <label>Период: <select id="p${s.k}" class="per"><option value="30" selected>30 дней</option><option value="180">6 месяцев</option></select></label>
-    ${SLOT ? `<label>Когда: <select id="w${s.k}"><option value="0" selected>в день события</option><option value="1">за 1 день</option><option value="2">за 2 дня</option></select></label>
-    <label>Корзина: <select id="b${s.k}">${RANK_TXT.map((t, i) => `<option value="${i}"${i ? '' : ' selected'}>${t}</option>`).join('')}</select></label>` : ''}
+    ${SLOT ? `<label>Когда: <select id="w${s.k}"><option value="0" selected>в день события</option><option value="1">за 1 день</option><option value="2">за 2 дня</option></select></label>` : ''}
     ${NO ? '' : `<span class="rng"><span class="note">Покупаем по ask:</span>
       <label>От <input type="number" id="lo${s.k}" min="0" max="100" step="1" value="${DATA.thr}"></label>
       <label>До <input type="number" id="hi${s.k}" min="0" max="100" step="1" value="${DATA.hi}"></label>
@@ -584,7 +583,7 @@ const BT_HTML = s => `
     <span class="rng"><span class="note" id="nlbl${s.k}">Покупаем No по ask:</span>
       <label>От <input type="range" id="nlo${s.k}" min="0" max="100" step="1" value="${s.rng.nlo}"> <b id="nlov${s.k}">${s.rng.nlo}</b>¢</label>
       <label>До <input type="range" id="nhi${s.k}" min="0" max="100" step="1" value="${s.rng.nhi}"> <b id="nhiv${s.k}">${s.rng.nhi}</b>¢</label></span></div>` : ''}
-  ${SLOT ? `<p class="note"><b>Стратегия.</b> В ${s.h}:00 по местному времени (первый снимок в пределах ${DATA.slotWindow || 30} минут) в выбранный день — в день события, за 1 день или за 2 дня до него — берём корзину события, выбранную в поле «Корзина» (самая дорогая, 2-я или 3-я по ask Yes; или пару соседних — самую дорогую и её более дорогого соседа по температуре, Yes на обе или No на обе — тогда цена сделки — сумма двух ask и комиссия за два контракта; или Yes на три самые дорогие — тогда вторая строка бегунков ограничивает сумму трёх ask), и, если её ask Yes в диапазоне «Цена Yes корзины», а ask No в диапазоне «Покупаем No», покупаем No по ask. Если у соседней по цене корзины такой же ask Yes (ничья — непонятно, какая из них 1-я или 2-я), день пропускаем. No выигрывает, если эта корзина не сыграла: +(100 − цена No), иначе −цена No. Ниже «выигрыш» — выигрыш ставки No; «серия промахов» — подряд сыгравшие корзины, т. е. проигрыши No. Цены «за 1 и 2 дня» снимаются с 16.12.2026. Нажмите на столбец города — под общей кривой откроется кривая по этому городу.</p>` : NO ? `<p class="note"><b>Ставка No.</b> Момент входа и фаворит — как в отчёте бота: корзина, первой начиная с ${s.h}:00 достигшая цены Yes «От»; если её ask Yes в этот момент не выше «До», а ask No этой же корзины в ту же минуту в диапазоне бегунков, покупаем No по этому ask. No выигрывает, если фаворит промахнулся: +(100 − цена No), иначе −цена No. Ниже везде «выигрыш» — выигрыш ставки No.</p>` : ''}
+  ${SLOT ? `<p class="note"><b>Стратегия.</b> В ${s.h}:00 по местному времени (первый снимок в пределах ${DATA.slotWindow || 30} минут) в выбранный день — в день события, за 1 день или за 2 дня до него — берём самую дорогую по ask Yes корзину события и, если её ask Yes в диапазоне «Цена Yes корзины», а ask No в диапазоне «Покупаем No», покупаем No по ask. Если у второй по цене корзины такой же ask Yes (ничья), день пропускаем. No выигрывает, если эта корзина не сыграла: +(100 − цена No), иначе −цена No. Ниже «выигрыш» — выигрыш ставки No; «серия промахов» — подряд сыгравшие корзины, т. е. проигрыши No. Цены «за 1 и 2 дня» снимаются с 16.12.2026. Нажмите на столбец города — под общей кривой откроется кривая по этому городу.</p>` : NO ? `<p class="note"><b>Ставка No.</b> Момент входа и фаворит — как в отчёте бота: корзина, первой начиная с ${s.h}:00 достигшая цены Yes «От»; если её ask Yes в этот момент не выше «До», а ask No этой же корзины в ту же минуту в диапазоне бегунков, покупаем No по этому ask. No выигрывает, если фаворит промахнулся: +(100 − цена No), иначе −цена No. Ниже везде «выигрыш» — выигрыш ставки No.</p>` : ''}
   <p class="note" ${SLOT ? 'hidden' : ''}>Решение о покупке — по ask фаворита в момент входа. Фаворит — корзина, первой начиная с ${s.h}:00 достигшая цены От (любое значение): покупаем по её ask, если он не выше До; дороже До не покупаем. Галочка «входить на старте»: если к ${s.h}:00 корзина уже стоит ≥ От, входим по первой доступной цене в ${s.h}:00 (при ask не выше До); если галочка снята, такие дни не покупаем — их число видно в подписи под графиком. Нажмите на столбец города — под общей кривой откроется кривая бэктеста по этому городу.</p>
   <div id="pst${s.k}" class="stats"></div>
   <div id="c${s.k}p" class="plot" style="height:320px"></div>
@@ -597,8 +596,13 @@ const BT_HTML = s => `
   </div>
   <div id="c${s.k}" class="plot" style="height:480px"></div>
   <p class="note" id="note${s.k}"></p>
-  ${NO || s.alt ? '' : SUB_HTML(s)}
+  ${s.alt ? '' : NO ? NO_SUB_HTML(s) : SUB_HTML(s)}
 </div>`;
+// отчёт No: только длины серий проигрышей No (как k.3), по сделкам раздела с его фильтрами
+const NO_SUB_HTML = s => `
+  <h3>${s.k}.1. Длины серий проигрышей No подряд</h3>
+  <div id="c${s.k}_3" class="plot" style="height:400px"></div>
+  <p class="note" id="note${s.k}_3"></p>`;
 // графики k.1-k.4 раздела: те же сделки, что в бэктесте раздела (период, города, От/До, вход на старте)
 const SUB_HTML = s => `
   <h3>${s.k}.1. Следующая Yes и No фаворита в момент покупки</h3>
@@ -734,7 +738,7 @@ function chart3(s, all) {
     arr.sort((a, b) => a.d.localeCompare(b.d));
     let s = 0;
     const push = () => { if (s > 0) { (hist[c] ||= {})[s] = (hist[c][s] || 0) + 1; maxLen = Math.max(maxLen, s); total++; s = 0; } };
-    arr.forEach(e => { if (e.res === 'hit') push(); else s++; });
+    arr.forEach(e => { if (WIN(e)) push(); else s++; });   // промах -- проигрыш нашей ставки
     push();
   });
   const lens = Array.from({length: maxLen}, (_, i) => i + 1);
@@ -755,9 +759,9 @@ function chart3(s, all) {
     hovertemplate: '%{customdata}<br>серия из %{x}: %{y} раз<extra></extra>'
   }));
   Plotly.react(`c${s.k}_3`, traces, layout({barmode: 'stack', showlegend: false,
-    xaxis: {title: 'Длина серии промахов подряд', dtick: 1, gridcolor: css('--line'), type: 'linear'},
+    xaxis: {title: NO ? 'Длина серии проигрышей No подряд' : 'Длина серии промахов подряд', dtick: 1, gridcolor: css('--line'), type: 'linear'},
     yaxis: {title: 'Число серий', gridcolor: css('--line')}}), cfg);
-  document.getElementById(`note${s.k}_3`).textContent = `Серий: ${total}. Серия — подряд идущие промахи фаворита в сделках бэктеста города (дни без события серию не прерывают); попадание обрывает серию; незавершённая серия на конце периода тоже учитывается. Столбец разбит по городам: внизу город с наибольшим числом таких серий, выше — по убыванию (название города на сегменте и в подсказке).`;
+  document.getElementById(`note${s.k}_3`).textContent = `Серий: ${total}. Серия — подряд идущие ${NO ? 'проигрыши No (корзина сыграла)' : 'промахи фаворита'} в сделках бэктеста города (с фильтрами раздела; дни без сделки серию не прерывают); ${NO ? 'выигрыш No' : 'попадание'} обрывает серию; незавершённая серия на конце периода тоже учитывается. Столбец разбит по городам: внизу город с наибольшим числом таких серий, выше — по убыванию (название города на сегменте и в подсказке).`;
 }
 
 /* ───── график 4 ───── */
@@ -1014,7 +1018,7 @@ function chartBt(s) {
   s.B = B.evs; s.ties = B.ties;
   backtestBars({src: B.evs, skipped: B.skipped, p: s.p, r: s.rng, plot: `c${s.k}`, note: `note${s.k}`, hour: s.h, allowStart: s.st, ahead: s.ahead, rank: s.rank, ties: B.ties, live: btLive(s),
     onClick: c => { s.city = c; renderBtCurve(s); }, after: () => renderBtCurve(s)});
-  if (!NO && !s.alt) subCharts(s);
+  if (!s.alt) subCharts(s);
 }
 // «после N промахов»: evs -- все дни с событием (включая входы на старте); возвращает купленные и не купленные из-за старта
 // Как график k.3: сначала оставляем сделки простого бэктеста (цена в От–До, вход на старте по галочке, период),
@@ -1036,6 +1040,7 @@ function altPick(evs, s) {
 }
 function subCharts(s) {
   const all = s.B.filter(e => sel.has(e.city) && inRng(e, s.rng));
+  if (NO) { chart3(s, all); return; }
   chart1(s, all); chart2(s, all); chart3(s, all); chart4(s, all);
 }
 
@@ -1077,11 +1082,6 @@ BT.forEach(s => {
   if (SLOT) { const w = document.getElementById(`w${s.k}`); w.onchange = () => { s.ahead = +w.value; w.blur(); chartBt(s); }; }
   const st = document.getElementById(`st${s.k}`);
   st.onchange = () => { s.st = st.checked; chartBt(s); };
-  if (SLOT) { const b = document.getElementById(`b${s.k}`); b.onchange = () => {
-    s.rank = +b.value; b.blur();
-    document.getElementById(`nlbl${s.k}`).textContent = s.rank === 5 ? 'Сумма трёх Yes:' : 'Покупаем No по ask:';
-    chartBt(s);
-  }; }
   [['lo', 'lo'], ['hi', 'hi']].forEach(([pre, f]) => {
     const el = document.getElementById(`${pre}${s.k}`), out = document.getElementById(`${pre}v${s.k}`);
     if (out) el.oninput = () => { out.textContent = el.value; };
