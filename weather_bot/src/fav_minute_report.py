@@ -729,7 +729,7 @@ function chart2(s, all) {
 
 /* ───── график 3 ───── */
 function chart3(s, all) {
-  const evs = all.filter(e => e.res !== null && inP(e, s.p));
+  const evs = all.filter(e => inP(e, s.p));   // с открытыми сделками: серия перед открытой сделкой не учитывается
   const byCity = {};
   evs.forEach(e => (byCity[e.city] ||= []).push(e));
   const hist = {};  // city -> {len: count}
@@ -738,7 +738,7 @@ function chart3(s, all) {
     arr.sort((a, b) => a.d.localeCompare(b.d));
     let s = 0;
     const push = () => { if (s > 0) { (hist[c] ||= {})[s] = (hist[c][s] || 0) + 1; maxLen = Math.max(maxLen, s); total++; s = 0; } };
-    arr.forEach(e => { if (WIN(e)) push(); else s++; });   // промах -- проигрыш нашей ставки
+    arr.forEach(e => { if (e.res === null) s = 0; else if (WIN(e)) push(); else s++; });   // промах -- проигрыш нашей ставки
     push();
   });
   const lens = Array.from({length: maxLen}, (_, i) => i + 1);
@@ -761,7 +761,7 @@ function chart3(s, all) {
   Plotly.react(`c${s.k}_3`, traces, layout({barmode: 'stack', showlegend: false,
     xaxis: {title: NO ? 'Длина серии проигрышей No подряд' : 'Длина серии промахов подряд', dtick: 1, gridcolor: css('--line'), type: 'linear'},
     yaxis: {title: 'Число серий', gridcolor: css('--line')}}), cfg);
-  document.getElementById(`note${s.k}_3`).textContent = `Серий: ${total}. Серия — подряд идущие ${NO ? 'проигрыши No (корзина сыграла)' : 'промахи фаворита'} в сделках бэктеста города (с фильтрами раздела; дни без сделки серию не прерывают); ${NO ? 'выигрыш No' : 'попадание'} обрывает серию; незавершённая серия на конце периода тоже учитывается. Столбец разбит по городам: внизу город с наибольшим числом таких серий, выше — по убыванию (название города на сегменте и в подсказке).`;
+  document.getElementById(`note${s.k}_3`).textContent = `Серий: ${total}. Серия — подряд идущие ${NO ? 'проигрыши No (корзина сыграла)' : 'промахи фаворита'} в сделках бэктеста города (с фильтрами раздела; дни без сделки серию не прерывают); ${NO ? 'выигрыш No' : 'попадание'} обрывает серию; незавершённая серия на конце периода тоже учитывается, а серия, за которой идёт открытая сделка (итога ещё нет), — нет. Столбец разбит по городам: внизу город с наибольшим числом таких серий, выше — по убыванию (название города на сегменте и в подсказке).`;
 }
 
 /* ───── график 4 ───── */
@@ -1014,17 +1014,25 @@ function renderBtCurve(s) {   // кривая города в разделе б�
 }
 function chartBt(s) {
   const B = btBuild((SLOT ? DATA.slotBts[s.ahead][s.i].r : DATA.bts[s.i].r) || [], s.rng.lo, s.st, s.rank);
-  if (s.alt) B.evs = altPick(B.evs, s);
+  let pend = [];
+  if (s.alt) ({buy: B.evs, pend} = altPick(B.evs, s));
   s.B = B.evs; s.ties = B.ties;
   backtestBars({src: B.evs, skipped: B.skipped, p: s.p, r: s.rng, plot: `c${s.k}`, note: `note${s.k}`, hour: s.h, allowStart: s.st, ahead: s.ahead, rank: s.rank, ties: B.ties, live: btLive(s),
     onClick: c => { s.city = c; renderBtCurve(s); }, after: () => renderBtCurve(s)});
+  if (s.alt) {   // серия набрана, а следующей сделки ещё не было -- вход ждёт (в статистике и в подписи)
+    const pc = pend.filter(c => sel.has(c)), open = B.evs.filter(e => e.res === null && sel.has(e.city)).length;
+    const row = document.querySelector(`#pst${s.k} .row`);
+    if (row) row.insertAdjacentHTML('beforeend', `<span title="Серия из N ✗ набрана, следующей сделки ещё не было">Ждут входа: <b>${pc.length}</b></span>` +
+      `<span title="Куплено, итога ещё нет">Открыто: <b>${open}</b></span>`);
+    document.getElementById(`note${s.k}`).textContent += ` Ждут входа (серия из ${s.N} ✗ набрана, следующей сделки ещё не было): ${pc.length}${pc.length ? ' — ' + pc.sort().join(', ') : ''}; открыто (куплено, итога ещё нет): ${open}.`;
+  }
   if (!s.alt) subCharts(s);
 }
 // «после N промахов»: evs -- все дни с событием (включая входы на старте); возвращает купленные и не купленные из-за старта
 // Как график k.3: сначала оставляем сделки простого бэктеста (цена в От–До, вход на старте по галочке, период),
 // по ним по каждому городу считаем ✓/✗ и выбираем входы: после ✓ и N ✗ подряд покупаем на следующей сделке (N+1).
 function altPick(evs, s) {
-  const by = {}, buy = [];
+  const by = {}, buy = [], pend = [];
   evs.filter(e => inRng(e, s.rng) && inP(e, s.p)).forEach(e => (by[e.city] ||= []).push(e));
   Object.values(by).forEach(arr => {
     arr.sort((a, b) => a.d.localeCompare(b.d));
@@ -1035,8 +1043,10 @@ function altPick(evs, s) {
       if (e.res === 'hit') { wait = false; m = 0; }
       else if (!wait) { if (m < s.N) m++; else if (!s.ext) wait = true; }
     });
+    const last = arr[arr.length - 1];
+    if (last && last.res !== null && !wait && m >= s.N) pend.push(last.city);   // следующая сделка была бы входом
   });
-  return buy;
+  return {buy, pend};
 }
 function subCharts(s) {
   const all = s.B.filter(e => sel.has(e.city) && inRng(e, s.rng));
