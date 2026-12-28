@@ -43,7 +43,7 @@ MONTHS = "january february march april may june july august september october no
 STEP, PICK, CONF = 20, 300, 600         # секунды: опрос стаканов, пересмотр набора пар, обновление ставок
 STOP_H, MIN_H = 1, 4                    # часов до начала дня события: когда снимаем пару и позже чего не ставим новую
 HALF = {4: 7, 3: 10, 2: 14, 1: 25}      # расстояние заявки от центра, центы: во что обходятся исполнения пары по 20 за сутки, $
-KINDS = ("highest", "lowest")
+LOWEST = "EGLC KLGA KMIA LFPG RJTT RKSI VHHH ZSPD".split()      # города, где есть выплаты и на рынках минимальной температуры
 TIGHT, POWER = 5, 1.25                  # стакан не шире -- верим его середине; степень для корзин с широким стаканом
 PER_EVENT = 3                           # корзин одного события в наборе
 KEEP = 1.3                              # новая пара должна быть настолько выгоднее, чтобы вытеснить стоящую
@@ -111,7 +111,7 @@ def load_markets(net, pool, now):
         return out if any(m["rate"] for m in out.values()) else {}
     today = datetime.fromtimestamp(now, timezone.utc).date()
     res = {}
-    for x in pool.map(one, [(kind, ic, today + timedelta(days=k)) for kind in KINDS for ic in CITIES for k in (0, 1, 2, 3)]):
+    for x in pool.map(one, [(kind, ic, today + timedelta(days=k)) for kind, cities in (("highest", CITIES), ("lowest", LOWEST)) for ic in cities for k in (0, 1, 2, 3)]):
         res.update(x)
     return res
 
