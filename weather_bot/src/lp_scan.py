@@ -156,12 +156,10 @@ def score(m, book, bid, ask):
     def points(levels):
         return sum(((z - abs(p - mid)) / z) ** 2 * q for p, q in levels if abs(p - mid) <= z)
     sides = [points([(p, m["size"])]) if p is not None else 0 for p in (bid, ask)]
-    mine, others = min(sides), max(points(bids), points(asks))
-    if 10 <= mid <= 90:                                  # заявка только с одной стороны весит втрое меньше
-        mine = max(mine, max(sides) / 3)
-    else:
-        others = min(points(bids), points(asks))
-    return mine, others, mid
+    mine, (less, more) = min(sides), sorted((points(bids), points(asks)))
+    if 10 <= mid <= 90:                                  # заявка только с одной стороны весит втрое меньше, у чужих тоже
+        return max(mine, max(sides) / 3), less + (more - less) / 3, mid
+    return mine, less, mid
 
 
 def offer(m, book, fair):
