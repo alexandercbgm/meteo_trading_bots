@@ -213,14 +213,16 @@ class Paper:
         return next((q for p, q in (books.get(o["m"]["yes"]) or ([], []))[0 if o["low"] else 1] if abs(p - o["level"]) < .01), 0.0)
 
     def trades(self, cond):
-        """Последние сделки рынка: [(время, покупали ли Yes, [(цена Yes, контрактов), ...])]. Отбора по времени у биржи здесь нет."""
-        ask = lambda taker: (self.net.ask(f"{lp.DATA}/v2/trades", dict(condition=cond, taker_only=taker, limit=200)) or {}).get("data") or []
+        """Последние сделки рынка: [(время, покупали ли Yes, [(цена Yes, контрактов), ...])]; None -- биржа не ответила."""
         who = lambda x: (x["transaction_hash"], x["proxy_wallet"], x["side"], str(x["token_id"]))
         yes = lambda x: self.where[str(x["token_id"])][1]
         price = lambda x: round(100 * float(x["price"]) if yes(x) else 100 - 100 * float(x["price"]), 1)
-        taken = ask("true")
+        ans = [self.net.ask(f"{lp.DATA}/v2/trades", dict(condition=cond, taker_only=taker, limit=200)) for taker in ("true", "false")]
+        if None in ans:
+            return None
+        taken, rows = (a.get("data") or [] for a in ans)
         tx, takers, levels = {x["transaction_hash"]: x for x in taken}, {who(x) for x in taken}, defaultdict(lambda: defaultdict(float))
-        for x in ask("false") if taken else ():
+        for x in rows:
             if x["transaction_hash"] in tx and who(x) not in takers:
                 levels[x["transaction_hash"]][price(x)] += float(x["size"])
         for x in taken:
@@ -276,8 +278,9 @@ class Paper:
             conds = list({o["m"]["cond"] for o in self.on.values()})
             tape = dict(zip(conds, self.pool.map(self.trades, conds)))
             for i, o in sorted(self.on.items(), key=lambda z: z[1]["t"]):
-                self.play(i, o, tape[o["m"]["cond"]], now - LAG)
-            self.on = {i: o for i, o in self.on.items() if o["live"] or (o["end"] or 0) + 2 > now - LAG}
+                if tape[o["m"]["cond"]] is not None:     # иначе досчитаем в следующий раз
+                    self.play(i, o, tape[o["m"]["cond"]], now - LAG)
+            self.on = {i: o for i, o in self.on.items() if o["live"] or o["done"] < (o["end"] or 0) + 2}
         for i, o in self.on.items():
             if o["live"] and (now > o["until"] - 60 or o["side"] == "BUY" and o["cents"] * (o["size"] - o["got"]) / 100 > self.cash + 1e-6):
                 self.cancel([i])                         # биржа снимает заявку, на которую больше нет денег
@@ -464,7 +467,7 @@ class Grid:
         ids = [leg["id"] for p in self.pairs.values() for leg in p["legs"]]
         n = soft(self.ex.scoring, ids, default=0) if ids else 0
         got = sum(self.earn.values()) - (self.base or 0)
-        self.log(event="line", pairs=len(self.pairs), counted=n, earned=got, formula=self.pay, fills=self.fills, flow=self.flow, value=self.value, held=self.held)
+        self.log(event="line", pairs=len(self.pairs), counted=n, earned=got, formula=self.pay, fills=self.fills, flow=self.flow, value=self.value, held=self.held, errors=dict(self.net.err))
         print(f"{clock()} pairs {len(self.pairs)}, orders counted {n} of {len(ids)}, accrued ${got:.2f}, formula ${self.pay:.2f}, fills {self.fills}, result of fills ${self.flow + self.value:+.2f}"
               + (f", refused: {self.why[:90]}" if self.why else ""), flush=True)
         self.why = ""
