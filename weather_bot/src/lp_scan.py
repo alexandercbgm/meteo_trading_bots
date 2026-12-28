@@ -116,6 +116,9 @@ def load_markets(net, pool, now):
     return res
 
 
+TICK = {}                                       # {токен: шаг цены в центах}, как его в последний раз назвала биржа
+
+
 def load_books(net, pool, tokens):
     """{токен: (заявки на покупку от лучшей, заявки на продажу от лучшей)}, цены в центах."""
     parts = [tokens[i:i + 90] for i in range(0, len(tokens), 90)]
@@ -124,6 +127,7 @@ def load_books(net, pool, tokens):
         for b in ans if isinstance(ans, list) else []:
             side = [sorted(((round(100 * float(x["price"]), 2), float(x["size"])) for x in b[k]), reverse=k == "bids") for k in ("bids", "asks")]
             res[b["asset_id"]] = side
+            TICK[b["asset_id"]] = 100 * float(b.get("tick_size") or .01)
     return res
 
 
