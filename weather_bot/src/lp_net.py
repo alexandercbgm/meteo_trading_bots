@@ -32,6 +32,7 @@ SKIP = "temperature", "-say-"                   # погода и «что ск�
 LOW, HIGH = 10, 90                              # центы: у краёв цена пары и риск хуже
 PER_EVENT, KEEP, WORTH = 2, 1.25, .7            # рынков одного события; запас стоящей паре; доля лучшей выплаты, при которой заявки не двигаем
 LIFE, EXIT, BAN = 3600, 300, 6 * 3600           # секунд: срок заявки, продажа лимитной заявкой, пауза рынка после исполнения
+SLACK = .6                                      # доля защиты, при которой уже стоящая пара остаётся
 WIDE = 6                                        # центов ниже середины: дешевле купленное по рынку не продаём
 
 
@@ -66,8 +67,8 @@ def pay_at(m, book, bid, ask):
     return m["rate"] * mine / (mine + others) if mine else 0.0
 
 
-def quote(m, book):
-    """Пара по лучшим чужим ценам. None -- в зоне нет чужих с обеих сторон или рынок у края."""
+def quote(m, book, deep=0, guard=0):
+    """Пара на deep центов глубже лучших чужих цен. None -- в зоне нет чужих с обеих сторон, рынок у края или перед нами меньше guard чужих контрактов."""
     if not book:
         return None
     bids, asks = ([x for x in side if x[1] >= m["size"]] for side in book)
@@ -75,6 +76,9 @@ def quote(m, book):
         return None
     bid, ask = bids[0][0], asks[0][0]
     if not LOW <= bid < ask <= HIGH or ask - bid > 2 * m["zone"]:
+        return None
+    bid, ask = round(bid - deep, 1), round(ask + deep, 1)
+    if min(sum(q for p, q in book[0] if p > bid - .01), sum(q for p, q in book[1] if p < ask + .01)) < guard:
         return None
     pay = pay_at(m, book, bid, ask)
     return dict(bid=bid, ask=ask, pay=pay, money=m["size"] * (bid + 100 - ask) / 100) if pay else None
@@ -343,7 +347,7 @@ class Grid:
         self.ex.tick(books, now)
         books = self.clean(books, own)
         self.sell(books, own, now)
-        want = {k: quote(m, books.get(k)) for k, m in look.items()}
+        want = {k: quote(m, books.get(k), self.a.deep, self.a.guard * (SLACK if k in self.pairs else 1)) for k, m in look.items()}
         move = []
         for k, p in self.pairs.items():
             q, pay = want[k], pay_at(p["m"], books.get(k) or ([], []), p["bid"], p["ask"])
@@ -424,6 +428,8 @@ def main():
     ap.add_argument("--paper", type=float, default=0, help="банк в $ для прогона на бумаге")
     ap.add_argument("--hours", type=float, default=1)
     ap.add_argument("--pairs", type=int, default=20)
+    ap.add_argument("--deep", type=float, default=0, help="на сколько центов глубже лучших чужих цен вставать")
+    ap.add_argument("--guard", type=float, default=0, help="сколько чужих контрактов должно стоять перед нами с каждой стороны")
     ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, после которого всё снимается")
     ap.add_argument("--telegram", action="store_true")
     ap.add_argument("--out", default="data_mining/lp")
@@ -441,7 +447,7 @@ def main():
         if not a.live and not a.paper:
             marks = load_marks(net, time.time())
             books = lp.load_books(net, pool, list(marks))
-            want = {k: quote(m, books.get(k)) for k, m in marks.items()}
+            want = {k: quote(m, books.get(k), a.deep, a.guard) for k, m in marks.items()}
             keys = choose(marks, want, (), a.pairs, 1e9)
             for k in keys:
                 m, q = marks[k], want[k]
