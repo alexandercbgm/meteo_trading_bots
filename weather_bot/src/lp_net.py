@@ -38,7 +38,7 @@ FAST = 3                                        # секунд: как част�
 MIN_RATE, FAR = 3, 24                           # ставка рынка в $ в сутки не меньше; часов до его конца не меньше
 # calm: оборот рынка за сутки не больше, $; pay: наша выплата не меньше, $ в сутки; event: рынков одного события; ban: пауза рынка после исполнения, с
 MIDDLE = dict(calm=500, pay=.5, event=2, ban=6 * 3600)
-EDGE = dict(calm=1e9, pay=.1, event=3, ban=3600)
+EDGE = dict(calm=1e9, pay=.1, event=3, ban=3600)  # и у краёв, и для одной дешёвой заявки
 SKIP = "temperature", "-say-"                   # погода и «что скажет такой-то»: там цена прыгает за секунды
 # Темы, где одна новость решает всё: у краёв такое исполнение может забрать почти все $19 (7 касаний из 203 стоили больше $5, на остальных рынках 1 из 636)
 HOT = tuple("war- -war strike military invade capture missile ceasefire russia ukrain israel iran lebanon gaza hamas houthi venezuela cuba taiwan "
@@ -80,8 +80,8 @@ def load_marks(net, now, calm=MIDDLE["calm"], skip=SKIP):
 
 
 def pay_at(m, book, bid, ask):
-    """Выплата $ в сутки паре на этих ценах."""
-    mine, others, _ = lp.score(m, book, bid, ask)
+    """Выплата $ в сутки паре на этих ценах; bid=0 или ask=100 -- заявка только с другой стороны."""
+    mine, others, _ = lp.score(m, book, bid or None, ask if ask and ask < 100 else None)
     return m["rate"] * mine / (mine + others) if mine else 0.0
 
 
@@ -152,6 +152,42 @@ def quote_edge(m, book, part=.5, trades=1.0, old=None):
     return best
 
 
+def toll_cheap(q, trades):
+    """То же для одной дешёвой заявки в середине диапазона: исполняют только одну сторону, ждать продажи можно 4 часа."""
+    return .015 * math.sqrt(trades) * q["near"] / q["far"]
+
+
+def quote_cheap(m, book, trades=1.0, old=None):
+    """Одна заявка: купить дешёвую сторону рынка 10-50¢ ниже середины. Биржа засчитывает её за треть пары, зато исполнение забирает
+    $2-9, а не почти $20. Расстояние -- где выплата минус цена исполнений больше всего. bid=0 или ask=100 -- этой заявки нет."""
+    if not book:
+        return None
+    bids, asks = ([x for x in side if x[1] >= m["size"]] for side in book)
+    if not bids or not asks:
+        return None
+    top, low, tick = bids[0][0], asks[0][0], lp.TICK.get(m["yes"], 1.0)
+    mid, half = (top + low) / 2, (low - top) / 2
+    near, yes = min(mid, 100 - mid), mid <= 50
+    if near < LOW or half <= 0:
+        return None
+
+    def order(x):
+        bid, ask = (x, 100.0) if yes else (0.0, round(100 - x, 2))
+        pay = pay_at(m, book, bid, ask)
+        return dict(bid=bid, ask=ask, pay=pay, need=m["size"] * x / 100, near=near, far=near - x, mid=mid) if pay else None
+
+    net = lambda q: q["pay"] - toll_cheap(q, trades)
+    lead = top if yes else 100 - low                     # лучшая чужая цена покупки дешёвой стороны
+    steps = (round(lead - i * tick, 2) for i in range(int(m["zone"] / tick) + 1))
+    best = max((q for q in map(order, (x for x in steps if x >= tick)) if q), key=net, default=None)
+    if best and old and (old["bid"] > 0) == yes:
+        x = old["bid"] if yes else round(100 - old["ask"], 2)
+        q = order(x) if x <= lead + .01 and x < near else None
+        if q and net(q) > KEPT * net(best) > 0:
+            return q
+    return best
+
+
 class Risk:
     """Сколько раз в сутки на рынке бывают сделки (подряд идущие считаем за одну): столько раз и нас могут исполнить. Пока истории
     мало, считаем по одной в сутки. Ответы лежат в файле path и обновляются раз в сутки."""
@@ -190,12 +226,13 @@ class Risk:
         return self.mem.get(m["cond"], (0, None))[1]
 
 
-def worth(m, q, risk, cost, edge=False):
-    """Выплата за вычетом ожидаемых потерь, $ в сутки: cost -- во что обходится одно исполнение в середине, у краёв своя оценка."""
+def worth(m, q, risk, cost, price=None):
+    """Выплата за вычетом ожидаемых потерь, $ в сутки: cost -- во что обходится одно исполнение, price -- своя оценка вместо неё
+    (toll или toll_cheap)."""
     if not cost:
         return q["pay"]
     r = risk.of(m)
-    return -1.0 if r is None else q["pay"] - (toll(q, r) if edge else cost * r)
+    return -1.0 if r is None else q["pay"] - (price(q, r) if price else cost * r)
 
 
 def choose(marks, want, active, n, cash, value, mode=MIDDLE):
@@ -397,7 +434,10 @@ class Paper:
 class Grid:
     def __init__(self, net, pool, ex, a, raw, tell, risk):
         self.net, self.pool, self.ex, self.a, self.raw, self.tell, self.risk = net, pool, ex, a, raw, tell, risk
-        self.mode, self.skip = (EDGE, SKIP if a.hot else SKIP + HOT) if a.edge else (MIDDLE, SKIP)
+        self.own = a.edge or a.cheap                     # расстояние до середины и цена исполнений считаются для каждого рынка
+        self.mode, self.skip = (EDGE, SKIP if a.hot else SKIP + HOT) if self.own else (MIDDLE, SKIP)
+        law, care = toll_cheap if a.cheap else toll, a.care ** 2      # потери растут как корень из частоты сделок: частота в K² раз выше -- потери в K раз
+        self.price, self.care = (lambda q, r: law(q, r * care)) if self.own else None, care
         self.start, self.marks, self.pairs, self.pos, self.ids, self.legs, self.ban, self.mid = time.time(), {}, {}, [], set(), {}, {}, {}
         self.loaded = self.scanned = self.shown = 0.0
         self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
@@ -444,10 +484,12 @@ class Grid:
                     self.bought(p, leg, r[0], now)
 
     def put(self, k, q, now):
-        """Ставит пару; если вторая заявка не принята, снимает первую."""
+        """Ставит пару или одну заявку; если вторая не принята, снимает первую."""
         m = self.marks[k]
         p = dict(k=k, m=m, bid=q["bid"], ask=q["ask"], legs=[], until=now + LIFE, t=now)
         for token, yes, cents in ((m["yes"], True, q["bid"]), (m["no"], False, round(100 - q["ask"], 2))):
+            if not cents:
+                continue
             i, why = self.ex.place(token, "BUY", cents, m["size"], p["until"])
             if not i:
                 self.log(event="refused", name=m["name"], cents=cents, why=why)
@@ -473,8 +515,10 @@ class Grid:
         return books
 
     def quote(self, k, m, book):
+        if self.a.cheap:
+            return quote_cheap(m, book, (self.risk.of(m) or 1.0) * self.care, self.pairs.get(k))
         if self.a.edge:
-            return quote_edge(m, book, self.a.part, self.risk.of(m) or 1.0, self.pairs.get(k))
+            return quote_edge(m, book, self.a.part, (self.risk.of(m) or 1.0) * self.care, self.pairs.get(k))
         return quote(m, book, self.a.deep, self.a.guard * (SLACK if k in self.pairs else 1))
 
     def recall(self, x, own=None):
@@ -491,7 +535,7 @@ class Grid:
             x["id"] = None
 
     def sell(self, books, own, now, hurry=False):
-        """Продаёт купленное: сначала заявкой на уровне лучшей чужой продажи, но не дешевле, чем куплено, а у краёв -- на шаг дороже
+        """Продаёт купленное: сначала заявкой на уровне лучшей чужой продажи, но не дешевле, чем куплено, а с --edge и --cheap -- на шаг дороже
         покупки, первыми в стакане; через EXIT секунд или --wait часов -- в чужие покупки."""
         for x in list(self.pos):
             self.recall(x, own)
@@ -500,7 +544,7 @@ class Grid:
                 low, high = (b[0][0][0], b[1][0][0]) if x["yes"] else (100 - b[1][0][0], 100 - b[0][0][0])
                 x["fair"] = (low + high) / 2
                 late, floor = hurry or now - x["t"] > max(EXIT, 3600 * self.a.wait) or x["n"] < 5, x["fair"] - WIDE
-                if self.a.edge:
+                if self.own:
                     tick = lp.TICK.get(x["k"], 1.0)
                     high = min(100 - tick, math.ceil(x["cost"] / tick - 1e-6) * tick + tick)
                     if not late and low >= high - .01:   # чужие уже дают больше, чем мы просим
@@ -556,18 +600,19 @@ class Grid:
         move = []
         for k, p in self.pairs.items():
             q, pay = want[k], pay_at(p["m"], books.get(k) or ([], []), p["bid"], p["ask"])
-            off = p["m"]["zone"] / 10 if self.a.edge else .01      # на сколько центов можно стоять ближе к середине, чем нужно
+            off = p["m"]["zone"] / 10 if self.own else .01         # на сколько центов можно стоять ближе к середине, чем нужно
             self.pay, self.held = self.pay + pay * dt / 86400, self.held + dt / 3600
             if not q or p["bid"] > q["bid"] + off or p["ask"] < q["ask"] - off or pay < WORTH * q["pay"] or now > p["until"] - 300:
                 move.append(p)
         cash = soft(self.ex.balance, default=0.0) if full or move else 0.0
         if full:
-            calm = {k: q for k, q in want.items() if q and k in self.marks and now > self.ban.get(k, 0) and (k in self.pairs or abs((q["bid"] + q["ask"]) / 2 - self.mid.get(k, -99)) < 1.5)}
+            mid = {k: q.get("mid", (q["bid"] + q["ask"]) / 2) for k, q in want.items() if q}
+            calm = {k: q for k, q in want.items() if q and k in self.marks and now > self.ban.get(k, 0) and (k in self.pairs or abs(mid[k] - self.mid.get(k, -99)) < 1.5)}
             if self.a.cost:
                 self.risk.learn([self.marks[k] for k in sorted(calm, key=lambda k: -calm[k]["pay"])[:120]], now)
-            keys = choose(self.marks, calm, self.pairs, self.a.pairs, cash, {k: worth(self.marks[k], q, self.risk, self.a.cost, self.a.edge) for k, q in calm.items()}, self.mode)
+            keys = choose(self.marks, calm, self.pairs, self.a.pairs, cash, {k: worth(self.marks[k], q, self.risk, self.a.cost, self.price) for k, q in calm.items()}, self.mode)
             move += [p for k, p in self.pairs.items() if k not in keys and p not in move]
-            self.mid, self.scanned = {k: (q["bid"] + q["ask"]) / 2 for k, q in want.items() if q}, now
+            self.mid, self.scanned = mid, now
         else:
             keys = [p["k"] for p in move if want[p["k"]] and p["k"] in self.marks and want[p["k"]]["pay"] >= self.mode["pay"]]
         self.drop(move, now)
@@ -668,12 +713,14 @@ def main():
     ap.add_argument("--paper", type=float, default=0, help="банк в $ для прогона на бумаге")
     ap.add_argument("--hours", type=float, default=1)
     ap.add_argument("--edge", action="store_true", help="рынки, где середина ближе 10¢ к нулю или к сотне; --deep и --guard для них не нужны")
+    ap.add_argument("--cheap", action="store_true", help="рынки 10-90¢: только одна заявка, на покупку дешёвой стороны; --deep и --guard не нужны")
     ap.add_argument("--part", type=float, default=.5, help="у краёв: расстояние от середины до заявок в долях зоны выплат; 0 -- где выплата минус цена исполнений больше всего")
-    ap.add_argument("--hot", action="store_true", help="у краёв: брать и темы, где одна новость решает всё (война, ИИ, отставки, законы)")
+    ap.add_argument("--hot", action="store_true", help="с --edge и --cheap: брать и темы, где одна новость решает всё (война, ИИ, отставки, законы)")
     ap.add_argument("--pairs", type=int, default=20)
     ap.add_argument("--deep", type=float, default=0, help="на сколько центов глубже лучших чужих цен вставать")
     ap.add_argument("--guard", type=float, default=0, help="сколько чужих контрактов должно стоять перед нами с каждой стороны")
     ap.add_argument("--cost", type=float, default=2, help="во сколько $ обходится одно исполнение: выплата рынка должна быть больше ожидаемых исполнений; у краёв цена своя; 0 -- не учитывать")
+    ap.add_argument("--care", type=float, default=1, help="с --edge и --cheap: во сколько раз считать исполнения дороже, чем в среднем по истории: больше -- дальше от середины и только тихие рынки")
     ap.add_argument("--wait", type=float, default=8, help="сколько часов ждать возврата цены, продавая купленное не дешевле, чем куплено; 0 -- продать через 5 минут")
     ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, после которого всё снимается")
     ap.add_argument("--telegram", action="store_true")
@@ -691,19 +738,21 @@ def main():
     with ThreadPoolExecutor(6) as pool:
         risk = Risk(net, pool, os.path.join(a.out, "risk.json"))
         if not a.live and not a.paper:
-            mode = EDGE if a.edge else MIDDLE
-            marks = load_marks(net, time.time(), mode["calm"], SKIP + HOT if a.edge and not a.hot else SKIP)
+            grid = Grid(net, pool, None, a, None, tell, risk)
+            mode, marks = grid.mode, load_marks(net, time.time(), grid.mode["calm"], grid.skip)
             books = lp.load_books(net, pool, list(marks))
-            want = {k: quote_edge(m, books.get(k), a.part, risk.of(m) or 1.0) if a.edge else quote(m, books.get(k), a.deep, a.guard) for k, m in marks.items()}
+            want = {k: grid.quote(k, m, books.get(k)) for k, m in marks.items()}
             if a.cost:
                 best = sorted((k for k, q in want.items() if q), key=lambda k: -want[k]["pay"])[:120]
                 for i in range(0, len(best), 60):
                     risk.learn([marks[k] for k in best[i:i + 60]], time.time())
-            value = {k: worth(marks[k], q, risk, a.cost, a.edge) for k, q in want.items() if q}
+                want = {k: grid.quote(k, m, books.get(k)) for k, m in marks.items()}      # с настоящей частотой сделок
+            value = {k: worth(marks[k], q, risk, a.cost, grid.price) for k, q in want.items() if q}
             keys = choose(marks, want, (), a.pairs, 1e9, value, mode)
             for k in keys:
                 m, q = marks[k], want[k]
-                print(f"  {m['name'][:64]:64s} YES {q['bid']:g}c + NO {round(100 - q['ask'], 1):g}c x{m['size']:g}, rate {m['rate']:.0f}/day, pays ${q['pay']:.2f}/day, trades {risk.of(m) or 0:.1f}/day")
+                legs = " + ".join(f"{side} {c:g}c" for side, c in (("YES", q["bid"]), ("NO", round(100 - q["ask"], 1))) if c)
+                print(f"  {m['name'][:64]:64s} {legs} x{m['size']:g}, rate {m['rate']:.0f}/day, pays ${q['pay']:.2f}/day, trades {risk.of(m) or 0:.1f}/day")
             return print(f"markets {len(marks)}, pairs {len(keys)}, by formula ${sum(want[k]['pay'] for k in keys):.0f} per day. DRY RUN: nothing placed; add --live to place")
         ex = Live(connect()) if a.live else Paper(net, pool, a.paper)
         balance = ex.balance()
