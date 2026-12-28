@@ -186,21 +186,32 @@ class Paper:
         self.cash += usd
         return n, usd
 
+    @staticmethod
+    def level(books, o):
+        """Чужие контракты на цене заявки."""
+        return next((q for p, q in books[o["m"]["yes"]][0 if o["low"] else 1] if abs(p - o["level"]) < .01), 0.0)
+
     def tick(self, books, now):
-        """Сделки с прошлого раза: сначала съедают очередь перед нами, потом нас; сделка глубже нашей цены исполняет сразу."""
+        """Сделки с прошлого раза: сначала съедают очередь перед нами, потом нас; сделка глубже нашей цены исполняет сразу.
+        Если на нашей цене чужих больше не осталось, считаем, что дошло и до нас: худший случай."""
         live = [o for o in self.o.values() if o["live"]]
         ask = dict(limit=200, taker_only="true", start=int(self.fed - 90))
         self.fed = now
         for a in self.pool.map(lambda c: self.net.ask(f"{lp.DATA}/v2/trades", dict(ask, condition=c)), {o["m"]["cond"] for o in live}):
+            new = []
             for x in sorted((a or {}).get("data") or [], key=lambda z: int(z["timestamp"])):
                 key, ts, tok = (x["transaction_hash"], x["token_id"], x["size"], x["price"]), int(x["timestamp"]), str(x["token_id"])
-                if key in self.seen or tok not in self.where:
-                    continue
-                self.seen[key] = ts
-                yes, size = self.where[tok][1], float(x["size"])
-                price, up = 100 * float(x["price"]) if yes else 100 - 100 * float(x["price"]), (x["side"] == "BUY") == yes
+                if key not in self.seen and tok in self.where:
+                    self.seen[key] = ts
+                    yes = self.where[tok][1]
+                    new.append((ts, x["condition_id"], 100 * float(x["price"]) if yes else 100 - 100 * float(x["price"]), (x["side"] == "BUY") == yes, float(x["size"])))
+            hits = lambda o, ts, cond, price, up: o["live"] and o["m"]["cond"] == cond and ts >= o["t"] + 2 and o["low"] != up and (price <= o["level"] + .01 if o["low"] else price >= o["level"] - .01)
+            for o in live:
+                if o["m"]["yes"] in books and self.level(books, o) < 1 and any(hits(o, *t) for *t, _ in new):
+                    o["ahead"] = 0.0
+            for ts, cond, price, up, size in new:
                 for o in live:
-                    if not o["live"] or o["m"]["cond"] != x["condition_id"] or ts < o["t"] + 2 or o["low"] == up or (price > o["level"] + .01 if o["low"] else price < o["level"] - .01):
+                    if not hits(o, ts, cond, price, up):
                         continue
                     if abs(price - o["level"]) < .01:
                         u = min(size, o["ahead"])
@@ -214,7 +225,7 @@ class Paper:
         self.books = books
         for o in live:
             if o["m"]["yes"] in books:
-                o["ahead"] = min(o["ahead"], next((q for p, q in books[o["m"]["yes"]][0 if o["low"] else 1] if abs(p - o["level"]) < .01), 0.0))
+                o["ahead"] = min(o["ahead"], self.level(books, o))
             if now > o["until"] - 60 or o["side"] == "BUY" and o["cents"] * (o["size"] - o["got"]) / 100 > self.cash + 1e-6:
                 o["live"] = False                        # биржа снимает заявку, на которую больше нет денег
 
