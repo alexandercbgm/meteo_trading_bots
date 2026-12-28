@@ -1,0 +1,468 @@
+"""
+lp_net.py — сеть маленьких пар ради выплат за лимитные заявки (liquidity rewards) на спокойных рынках не о погоде.
+
+Пара -- купить Yes и купить No минимального размера. Заявки встают по лучшим чужим ценам внутри зоны выплат: в очереди мы
+позади чужих и середину стакана не двигаем. Каждую заявку биржа сверяет с балансом отдельно, поэтому одни и те же деньги
+стоят сразу во многих рынках. Заявку исполнили -- пара снимается, купленное продаётся: EXIT секунд лимитной заявкой, потом
+в чужие заявки на покупку. Пара снимается и тогда, когда чужая лучшая цена отошла и мы остались первыми.
+
+Запуск из папки weather_bot; на счёте -- с polymarket-client в PYTHONPATH, ключ берётся из ~/.weather_bot_env:
+    python -m src.lp_net                                                    показать пары, ничего не ставить
+    python -m src.lp_net --paper 20 --hours 1                               на бумаге: банк $20, исполнения по настоящим сделкам
+    python -m src.lp_net --live --hours 8 --pairs 20 --stop 4 --telegram    на счёте; убыток $4 останавливает
+"""
+import argparse
+import html
+import json
+import os
+import signal
+import sys
+import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+from . import lp_scan as lp
+from .lp_check import Exchange, clock, connect, on_signal, quit_now, soft
+
+STEP, SCAN, CONF, SHOW = 30, 300, 600, 300      # секунд: опрос своих рынков, перевыбор пар, обновление списка рынков, строка в журнал
+MIN_RATE, MIN_PAY = 3, .5                       # $ в сутки: ставка рынка и наша доля в ней, меньше не берём
+CALM, FAR = 500, 24                             # оборот рынка за сутки не больше стольких $; часов до его конца не меньше
+SKIP = "temperature", "-say-"                   # погода и «что скажет такой-то»: там цена прыгает за секунды
+LOW, HIGH = 10, 90                              # центы: у краёв цена пары и риск хуже
+PER_EVENT, KEEP, WORTH = 2, 1.25, .7            # рынков одного события; запас стоящей паре; доля лучшей выплаты, при которой заявки не двигаем
+LIFE, EXIT, BAN = 3600, 300, 6 * 3600           # секунд: срок заявки, продажа лимитной заявкой, пауза рынка после исполнения
+WIDE = 6                                        # центов ниже середины: дешевле купленное по рынку не продаём
+
+
+def day(t=None):
+    return datetime.fromtimestamp(t or time.time(), timezone.utc).strftime("%Y-%m-%d")
+
+
+# ───────────────────────── рынки и цены ─────────────────────────
+def load_marks(net, now):
+    """{токен Yes: рынок}: спокойные рынки не о погоде, где в зачёт идёт заявка от 20 контрактов."""
+    res, cur = {}, None
+    for _ in range(12):
+        j = net.ask(f"{lp.CLOB}/rewards/markets/multi", dict(order_by="rate_per_day", position="DESC", page_size=500, **({"next_cursor": cur} if cur else {}))) or {}
+        rate = 0
+        for x in j.get("data") or []:
+            rate = sum(float(r.get("rate_per_day") or 0) for r in x.get("rewards_config") or [])
+            end = datetime.fromisoformat((x.get("end_date") or "2100-01-01").replace(" ", "T")[:10] + "T00:00:00+00:00").timestamp()
+            if rate >= MIN_RATE and len(x.get("tokens") or []) == 2 and not any(w in x["event_slug"] for w in SKIP) and end - now > FAR * 3600 \
+                    and float(x.get("volume_24hr") or 0) <= CALM and 0 < float(x["rewards_min_size"]) <= 20 and float(x["rewards_max_spread"]) > 0:
+                yes, no = (str(t["token_id"]) for t in x["tokens"])
+                res[yes] = dict(yes=yes, no=no, cond=x["condition_id"], event=x["event_slug"], name=f"{x['event_slug'][:40]} {x.get('group_item_title') or ''}".strip(),
+                                rate=rate, size=float(x["rewards_min_size"]), zone=float(x["rewards_max_spread"]))
+        cur = j.get("next_cursor")
+        if rate < MIN_RATE or not cur or cur == "LTE=":
+            break
+    return res
+
+
+def pay_at(m, book, bid, ask):
+    """Выплата $ в сутки паре на этих ценах."""
+    mine, others, _ = lp.score(m, book, bid, ask)
+    return m["rate"] * mine / (mine + others) if mine else 0.0
+
+
+def quote(m, book):
+    """Пара по лучшим чужим ценам. None -- в зоне нет чужих с обеих сторон или рынок у края."""
+    if not book:
+        return None
+    bids, asks = ([x for x in side if x[1] >= m["size"]] for side in book)
+    if not bids or not asks:
+        return None
+    bid, ask = bids[0][0], asks[0][0]
+    if not LOW <= bid < ask <= HIGH or ask - bid > 2 * m["zone"]:
+        return None
+    pay = pay_at(m, book, bid, ask)
+    return dict(bid=bid, ask=ask, pay=pay, money=m["size"] * (bid + 100 - ask) / 100) if pay else None
+
+
+def choose(marks, want, active, n, cash):
+    """До n рынков с самой большой выплатой, не больше PER_EVENT из одного события."""
+    c = sorted(((q["pay"] * (KEEP if k in active else 1), k) for k, q in want.items() if q and q["pay"] >= MIN_PAY and q["money"] <= cash), reverse=True)
+    res, per = [], defaultdict(int)
+    for _, k in c:
+        if len(res) < n and per[marks[k]["event"]] < PER_EVENT:
+            res.append(k)
+            per[marks[k]["event"]] += 1
+    return res
+
+
+# ───────────────────────── биржа ─────────────────────────
+class Live(Exchange):
+    """Настоящий счёт."""
+    def place(self, token, side, cents, size, until):
+        try:
+            r = self.c.place_limit_order(token_id=token, side=side, price=f"{cents / 100:.4f}".rstrip("0"), size=f"{size:g}", post_only=True, expiration=int(until))
+            return (str(r.order_id), None) if r.ok else (None, f"{r.code}: {r.message}")
+        except Exception as e:
+            return None, f"{type(e).__name__}: {str(e)[:200]}"
+
+    def open(self):
+        """{номер: исполнено} по всем стоящим заявкам счёта."""
+        return {str(o.id): float(o.size_matched) for page in self.c.list_open_orders() for o in page.items}
+
+    def cancel(self, ids):
+        """Снимает заявки и возвращает те, что ещё стоят."""
+        left = list(ids)
+        for k in range(6):
+            if not left:
+                break
+            soft(lambda: self.c.cancel_orders(order_ids=left))
+            time.sleep(.5 + k)
+            own = soft(self.open)
+            if own is not None:
+                left = [i for i in left if i in own]
+        return left
+
+    def dump(self, token, size, floor):
+        """Продаёт в чужие заявки не дешевле floor центов: (продано, получено $)."""
+        r = self.c.place_market_order(token_id=token, side="SELL", shares=f"{size:g}", min_price=f"{max(floor, .1) / 100:.4f}".rstrip("0"), order_type="FAK")
+        if not r.ok:
+            return 0.0, 0.0
+        n, usd = float(r.making_amount), float(r.taking_amount)
+        return (n / 1e6, usd / 1e6) if n > 2 * size else (n, usd)
+
+    def tick(self, books, now):
+        """Настоящая биржа исполняет заявки сама."""
+
+
+class Paper:
+    """Бумажный счёт: заявка встаёт в конец очереди настоящего стакана, исполняют её настоящие сделки."""
+    def __init__(self, net, pool, bank):
+        self.net, self.pool, self.cash, self.have, self.o, self.where, self.books, self.seen, self.fed = net, pool, bank, defaultdict(float), {}, {}, {}, {}, time.time()
+
+    def balance(self):
+        return self.cash
+
+    def know(self, marks):
+        for m in marks.values():
+            self.where[m["yes"]], self.where[m["no"]] = (m, True), (m, False)
+
+    def place(self, token, side, cents, size, until):
+        m, yes = self.where[token]
+        if cents * size / 100 > self.cash + 1e-6 if side == "BUY" else self.have[token] < size - 1e-6:
+            return None, "not enough balance / allowance"
+        level, low = cents if yes else round(100 - cents, 2), (side == "BUY") == yes      # low: стоим в стакане Yes на покупку
+        ahead = next((q for p, q in (self.books.get(m["yes"]) or ([], []))[0 if low else 1] if abs(p - level) < .01), 0.0)
+        i = f"p{len(self.o) + 1}"
+        self.o[i] = dict(token=token, side=side, cents=cents, size=size, got=0.0, live=True, until=until, m=m, level=level, low=low, ahead=ahead, t=time.time())
+        return i, None
+
+    def open(self):
+        return {i: o["got"] for i, o in self.o.items() if o["live"]}
+
+    def matched(self, i):
+        return self.o[i]["got"], self.o[i]["live"]
+
+    def cancel(self, ids):
+        for i in ids:
+            self.o[i]["live"] = False
+        return []
+
+    def scoring(self, ids):
+        return sum(self.o[i]["live"] for i in ids)
+
+    def earned(self, _):
+        return {}
+
+    def dump(self, token, size, floor):
+        m, yes = self.where[token]
+        bids, asks = self.books.get(m["yes"]) or ([], [])
+        n = usd = 0.0
+        for p, q in bids if yes else [(100 - p, q) for p, q in asks]:
+            u = min(size - n, q)
+            if u <= 0 or p < floor:
+                break
+            n, usd = n + u, usd + u * (p - .01 * p * (100 - p) / 100) / 100
+        self.have[token] -= n
+        self.cash += usd
+        return n, usd
+
+    def tick(self, books, now):
+        """Сделки с прошлого раза: сначала съедают очередь перед нами, потом нас; сделка глубже нашей цены исполняет сразу."""
+        live = [o for o in self.o.values() if o["live"]]
+        ask = dict(limit=200, taker_only="true", start=int(self.fed - 90))
+        self.fed = now
+        for a in self.pool.map(lambda c: self.net.ask(f"{lp.DATA}/v2/trades", dict(ask, condition=c)), {o["m"]["cond"] for o in live}):
+            for x in sorted((a or {}).get("data") or [], key=lambda z: int(z["timestamp"])):
+                key, ts, tok = (x["transaction_hash"], x["token_id"], x["size"], x["price"]), int(x["timestamp"]), str(x["token_id"])
+                if key in self.seen or tok not in self.where:
+                    continue
+                self.seen[key] = ts
+                yes, size = self.where[tok][1], float(x["size"])
+                price, up = 100 * float(x["price"]) if yes else 100 - 100 * float(x["price"]), (x["side"] == "BUY") == yes
+                for o in live:
+                    if not o["live"] or o["m"]["cond"] != x["condition_id"] or ts < o["t"] + 2 or o["low"] == up or (price > o["level"] + .01 if o["low"] else price < o["level"] - .01):
+                        continue
+                    if abs(price - o["level"]) < .01:
+                        u = min(size, o["ahead"])
+                        o["ahead"], size = o["ahead"] - u, size - u
+                    n = min(size, o["size"] - o["got"])
+                    if n > 0:
+                        size, o["got"] = size - n, o["got"] + n
+                        s = 1 if o["side"] == "BUY" else -1
+                        self.cash, self.have[o["token"]] = self.cash - s * n * o["cents"] / 100, self.have[o["token"]] + s * n
+                        o["live"] = o["got"] < o["size"] - .01
+        self.books = books
+        for o in live:
+            if o["m"]["yes"] in books:
+                o["ahead"] = min(o["ahead"], next((q for p, q in books[o["m"]["yes"]][0 if o["low"] else 1] if abs(p - o["level"]) < .01), 0.0))
+            if now > o["until"] - 60 or o["side"] == "BUY" and o["cents"] * (o["size"] - o["got"]) / 100 > self.cash + 1e-6:
+                o["live"] = False                        # биржа снимает заявку, на которую больше нет денег
+
+
+# ───────────────────────── сеть ─────────────────────────
+class Grid:
+    def __init__(self, net, pool, ex, a, raw, tell):
+        self.net, self.pool, self.ex, self.a, self.raw, self.tell = net, pool, ex, a, raw, tell
+        self.start, self.marks, self.pairs, self.pos, self.ids, self.ban, self.mid = time.time(), {}, {}, [], set(), {}, {}
+        self.loaded = self.scanned = self.shown = 0.0
+        self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
+        self.fills, self.earn, self.base, self.why = 0, {}, None, ""
+
+    def log(self, **x):
+        self.raw.write(json.dumps(dict(t=round(time.time()), **x), default=str) + "\n")
+        self.raw.flush()
+
+    def state(self, i, own):
+        """(исполнено, стоит ли) -- из общего списка, а для пропавшей заявки отдельным запросом."""
+        return (own[i], True) if i in own else soft(self.ex.matched, i)
+
+    def bought(self, p, leg, got, now):
+        n, leg["got"] = got - leg["got"], got
+        self.flow -= leg["cents"] * n / 100
+        self.fills += 1
+        self.ban[p["k"]] = now + BAN
+        x = next((x for x in self.pos if x["token"] == leg["token"]), None)
+        if x:
+            x["cost"], x["n"] = (x["cost"] * x["n"] + leg["cents"] * n) / (x["n"] + n), x["n"] + n
+        else:
+            self.pos.append(dict(k=p["k"], m=p["m"], token=leg["token"], yes=leg["yes"], n=n, cost=leg["cents"], t=now, id=None, sell=None, got=0.0))
+        side = "YES" if leg["yes"] else "NO"
+        print(f"{clock()} FILLED {side} {n:g} at {leg['cents']:g}c {p['m']['name']}", flush=True)
+        self.log(event="fill", name=p["m"]["name"], side=side, n=n, cents=leg["cents"])
+        self.tell(f"Исполнили заявку: {side} {n:g} шт. по {leg['cents']:g}¢, {p['m']['name']}. Продаю")
+
+    def drop(self, pairs, now):
+        """Снимает пары и дозабирает исполнения, случившиеся до снятия."""
+        if not pairs:
+            return
+        self.ex.cancel([leg["id"] for p in pairs for leg in p["legs"]])
+        for p in pairs:
+            self.pairs.pop(p["k"], None)
+            for leg in p["legs"]:
+                r = soft(self.ex.matched, leg["id"])
+                if r and r[0] > leg["got"]:
+                    self.bought(p, leg, r[0], now)
+
+    def put(self, k, q, now):
+        """Ставит пару; если вторая заявка не принята, снимает первую."""
+        m, until, legs = self.marks[k], now + LIFE, []
+        for token, yes, cents in ((m["yes"], True, q["bid"]), (m["no"], False, round(100 - q["ask"], 2))):
+            i, why = self.ex.place(token, "BUY", cents, m["size"], until)
+            if not i:
+                self.log(event="refused", name=m["name"], cents=cents, why=why)
+                self.why = why
+                if legs:
+                    self.drop([dict(k=k, m=m, legs=legs)], now)
+                return False
+            self.ids.add(i)
+            legs.append(dict(id=i, token=token, yes=yes, cents=cents, got=0.0))
+        self.pairs[k] = dict(k=k, m=m, bid=q["bid"], ask=q["ask"], legs=legs, until=until)
+        self.log(event="put", name=m["name"], bid=q["bid"], ask=q["ask"], pay=round(q["pay"], 2))
+        return True
+
+    def clean(self, books, own):
+        """Стаканы без своих заявок."""
+        mine = [(p["k"], leg["yes"], leg["cents"] if leg["yes"] else 100 - leg["cents"], p["m"]["size"] - leg["got"]) for p in self.pairs.values() for leg in p["legs"] if leg["id"] in own]
+        mine += [(x["k"], not x["yes"], x["sell"] if x["yes"] else 100 - x["sell"], x["size"] - x["got"]) for x in self.pos if x["id"] in own]
+        for k, low, price, left in mine:
+            if k in books:
+                books[k][0 if low else 1] = [(p, q - left if abs(p - price) < .01 else q) for p, q in books[k][0 if low else 1] if abs(p - price) >= .01 or q - left > .01]
+        return books
+
+    def recall(self, x, own=None):
+        """Забирает исполненное по заявке на продажу; own=None -- сначала снять её."""
+        if x["id"] is None:
+            return
+        if own is None:
+            self.ex.cancel([x["id"]])
+        r = self.state(x["id"], own or {})
+        if r and r[0] > x["got"]:
+            self.flow += x["sell"] * (r[0] - x["got"]) / 100
+            x["n"], x["got"] = x["n"] - (r[0] - x["got"]), r[0]
+        if own is None or r and not r[1]:
+            x["id"] = None
+
+    def sell(self, books, own, now, hurry=False):
+        """Продаёт купленное: сначала заявкой на уровне лучшей чужой продажи, через EXIT секунд -- в чужие покупки."""
+        for x in list(self.pos):
+            self.recall(x, own)
+            b = books.get(x["k"])
+            if x["n"] >= .01 and b and b[0] and b[1]:
+                low, high = (b[0][0][0], b[1][0][0]) if x["yes"] else (100 - b[1][0][0], 100 - b[0][0][0])
+                x["fair"] = (low + high) / 2
+                if (hurry or now - x["t"] > EXIT or x["n"] < 5) and low >= x["fair"] - WIDE:
+                    self.recall(x)
+                    if x["n"] >= .01:
+                        n, usd = soft(self.ex.dump, x["token"], int(100 * x["n"]) / 100, x["fair"] - WIDE, default=(0.0, 0.0))
+                        self.flow, x["n"] = self.flow + usd, x["n"] - n
+                elif not hurry and x["n"] >= 5 and (x["id"] is None or abs(x["sell"] - high) > .01 or now > x["until"] - 300):
+                    self.recall(x)
+                    if x["n"] >= 5:
+                        size, x["until"] = int(100 * x["n"]) / 100, now + LIFE
+                        i, why = self.ex.place(x["token"], "SELL", round(high, 2), size, x["until"])
+                        x["id"], x["sell"], x["size"], x["got"] = i, round(high, 2), size, 0.0
+                        self.ids.add(i) if i else self.log(event="refused", name=x["m"]["name"], sell=high, why=why)
+            if x["n"] < .01:
+                self.pos.remove(x)
+                print(f"{clock()} SOLD {'YES' if x['yes'] else 'NO'} bought at {x['cost']:g}c {x['m']['name']}; fills result so far ${self.flow + sum(z['n'] * z.get('fair', z['cost']) for z in self.pos) / 100:+.2f}", flush=True)
+        self.value = sum(x["n"] * x.get("fair", x["cost"]) for x in self.pos) / 100
+
+    def step(self, now, dt):
+        if now - self.loaded > CONF:
+            self.marks, self.loaded = load_marks(self.net, now) or self.marks, now
+            if isinstance(self.ex, Paper):
+                self.ex.know(self.marks)
+        own = self.ex.open()
+        for p in list(self.pairs.values()):
+            r = [self.state(leg["id"], own) for leg in p["legs"]]
+            for leg, z in zip(p["legs"], r):
+                if z and z[0] > leg["got"]:
+                    self.bought(p, leg, z[0], now)
+            if any(leg["got"] for leg in p["legs"]) or not all(z and z[1] for z in r):
+                self.drop([p], now)
+        full = now - self.scanned >= (SCAN if len(self.pairs) >= .7 * self.a.pairs else 60)
+        known = {k: p["m"] for k, p in self.pairs.items()} | {x["k"]: x["m"] for x in self.pos}
+        look = self.marks | known if full else known
+        books = lp.load_books(self.net, self.pool, list(look))
+        self.ex.tick(books, now)
+        books = self.clean(books, own)
+        self.sell(books, own, now)
+        want = {k: quote(m, books.get(k)) for k, m in look.items()}
+        move = []
+        for k, p in self.pairs.items():
+            q, pay = want[k], pay_at(p["m"], books.get(k) or ([], []), p["bid"], p["ask"])
+            self.pay, self.held = self.pay + pay * dt / 86400, self.held + dt / 3600
+            if not q or p["bid"] > q["bid"] + .01 or p["ask"] < q["ask"] - .01 or pay < WORTH * q["pay"] or now > p["until"] - 300:
+                move.append(p)
+        cash = soft(self.ex.balance, default=0.0) if full or move else 0.0
+        if full:
+            calm = {k: q for k, q in want.items() if q and k in self.marks and now > self.ban.get(k, 0) and (k in self.pairs or abs((q["bid"] + q["ask"]) / 2 - self.mid.get(k, -99)) < 1.5)}
+            keys = choose(self.marks, calm, self.pairs, self.a.pairs, cash)
+            move += [p for k, p in self.pairs.items() if k not in keys and p not in move]
+            self.mid, self.scanned = {k: (q["bid"] + q["ask"]) / 2 for k, q in want.items() if q}, now
+        else:
+            keys = [p["k"] for p in move if want[p["k"]] and p["k"] in self.marks and want[p["k"]]["pay"] >= MIN_PAY]
+        self.drop(move, now)
+        busy = {x["k"] for x in self.pos}
+        for k in keys:
+            if k not in self.pairs and k not in busy and want[k]["money"] <= cash and now > self.ban.get(k, 0):
+                self.put(k, want[k], time.time())
+
+    def line(self, now):
+        """Строка в журнал и начисление по данным биржи."""
+        for d in {day(now), day(now - 600)}:
+            e = soft(self.ex.earned, d)
+            if e is not None:
+                self.earn[d] = sum(e.values())
+                if self.base is None:
+                    self.base = self.earn[d]
+        ids = [leg["id"] for p in self.pairs.values() for leg in p["legs"]]
+        n = soft(self.ex.scoring, ids, default=0) if ids else 0
+        got = sum(self.earn.values()) - (self.base or 0)
+        self.log(event="line", pairs=len(self.pairs), counted=n, earned=got, formula=self.pay, fills=self.fills, flow=self.flow, value=self.value, held=self.held)
+        print(f"{clock()} pairs {len(self.pairs)}, orders counted {n} of {len(ids)}, accrued ${got:.2f}, formula ${self.pay:.2f}, fills {self.fills}, result of fills ${self.flow + self.value:+.2f}"
+              + (f", refused: {self.why[:90]}" if self.why else ""), flush=True)
+        self.why = ""
+
+    def run(self):
+        last, end = time.time(), self.start + self.a.hours * 3600
+        while time.time() < end:
+            now = time.time()
+            soft(self.step, now, now - last)
+            last = now
+            if now - self.shown >= SHOW:
+                self.line(now)
+                self.shown = now
+            if self.flow + self.value < -self.a.stop:
+                print(f"{clock()} STOP: loss limit ${self.a.stop:g}", flush=True)
+                break
+            time.sleep(max(0, STEP - (time.time() - now)))
+
+    def finish(self):
+        """Снимает всё своё, продаёт купленное, возвращает оставшиеся заявки."""
+        now = time.time()
+        soft(self.drop, list(self.pairs.values()), now)
+        for _ in range(3):
+            if not self.pos:
+                break
+            books = lp.load_books(self.net, self.pool, [x["k"] for x in self.pos])
+            soft(self.sell, books, {}, now, True)
+            time.sleep(5)
+        own = soft(self.ex.open, default={})
+        return self.ex.cancel([i for i in own if i in self.ids])
+
+    def report(self, left, balance):
+        self.line(time.time())
+        got, hours, res = sum(self.earn.values()) - (self.base or 0), (time.time() - self.start) / 3600, self.flow + self.value
+        t = [f"RESULT {hours:.1f} h, pairs on average {self.held / max(hours, .01):.1f}", f"accrued by the exchange ${got:.2f}, formula ${self.pay:.2f}; fills {self.fills}, result of fills ${res:+.2f}",
+             f"on the account ${balance:.2f} -> ${soft(self.ex.balance, default=0.0):.2f} (rewards are paid after 00:00 UTC)", *(f"POSITION LEFT: {'YES' if x['yes'] else 'NO'} {x['n']:g} {x['m']['name']}" for x in self.pos),
+             f"MY ORDERS LEFT: {len(left)}" + (f" -> REMOVE BY HAND: {left}" if left else "")]
+        print("\n".join(t), flush=True)
+        return (f"Сеть пар: {hours:.1f} ч, пар в среднем {self.held / max(hours, .01):.0f}. Начислено ${got:.2f} (по формуле ${self.pay:.2f}), исполнений {self.fills}, итог по ним ${res:+.2f}. "
+                + (f"Осталось купленное: {len(self.pos)}. " if self.pos else "") + (f"НЕ СНЯЛИСЬ {len(left)} заявок, снимите их на сайте" if left else "Все заявки сняты"))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Сеть маленьких пар ради выплат за лимитные заявки")
+    ap.add_argument("--live", action="store_true", help="ставить заявки на настоящем счёте")
+    ap.add_argument("--paper", type=float, default=0, help="банк в $ для прогона на бумаге")
+    ap.add_argument("--hours", type=float, default=1)
+    ap.add_argument("--pairs", type=int, default=20)
+    ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, после которого всё снимается")
+    ap.add_argument("--telegram", action="store_true")
+    ap.add_argument("--out", default="data_mining/lp")
+    a = ap.parse_args()
+    tell = lambda text: None
+    if a.telegram:
+        from .config import Config
+        from .telegram_client import TelegramClient
+        cfg = Config("config/config.yaml")
+        tg = TelegramClient(cfg.telegram.token, cfg.telegram.chat_id)
+        tell = lambda text: soft(tg.send_message, html.escape(text))
+    os.makedirs(a.out, exist_ok=True)
+    net = lp.Net(8)
+    with ThreadPoolExecutor(6) as pool:
+        if not a.live and not a.paper:
+            marks = load_marks(net, time.time())
+            books = lp.load_books(net, pool, list(marks))
+            want = {k: quote(m, books.get(k)) for k, m in marks.items()}
+            keys = choose(marks, want, (), a.pairs, 1e9)
+            for k in keys:
+                m, q = marks[k], want[k]
+                print(f"  {m['name'][:64]:64s} YES {q['bid']:g}c + NO {round(100 - q['ask'], 1):g}c x{m['size']:g}, ${q['money']:.1f}, rate {m['rate']:.0f}/day, pays ${q['pay']:.2f}/day")
+            return print(f"markets {len(marks)}, pairs {len(keys)}, by formula ${sum(want[k]['pay'] for k in keys):.0f} per day. DRY RUN: nothing placed; add --live to place")
+        ex = Live(connect()) if a.live else Paper(net, pool, a.paper)
+        balance = ex.balance()
+        with open(os.path.join(a.out, f"net_{datetime.now(timezone.utc):%Y-%m-%d_%H%M%S}{'' if a.live else '_paper'}.jsonl"), "w", encoding="utf-8") as raw:
+            grid = Grid(net, pool, ex, a, raw, tell)
+            print(f"{day()} {clock()} UTC, on the account ${balance:.2f}, until {clock(grid.start + a.hours * 3600)} UTC, up to {a.pairs} pairs, loss limit ${a.stop:g}", flush=True)
+            on_signal(quit_now)
+            left = []
+            try:
+                tell(f"Сеть пар запущена: до {a.pairs} пар, на счёте ${balance:.2f}, сниму всё в {clock(grid.start + a.hours * 3600)} UTC")
+                grid.run()
+            finally:
+                on_signal(signal.SIG_IGN)
+                left = grid.finish()
+                tell(grid.report(left, balance))
+    return None
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,6 +11,7 @@ lp_check.py — разовая проверка выплат за лимитны
 
     python -m src.lp_check                                  показать пары, ничего не ставить
     python -m src.lp_check --live --minutes 60 --telegram   поставить, проверить, снять, прислать итог
+    python -m src.lp_check --other ...                      то же на рынках не о погоде: те же правила выплат, других участников меньше
 """
 import argparse
 import html
@@ -30,17 +31,22 @@ AWAY = 3                                # центов: на столько уш
 SPARE = 240                             # секунд: запас срока заявки после конца проверки
 PROBE, PROBE_MAX = .7, 500              # доля баланса в каждой из двух пробных заявок; больше стольких $ на счёте -- не пробуем
 MIN_PAY, MIN_H = 8, 4                   # $ в сутки и часов до начала дня события: меньше не берём
+RICH, FAR, GAP = 30, 48, 6              # не погода: ставка от стольких $ в сутки, часов до конца рынка, на сколько центов чужой спред может быть шире зоны
 
 
 def clock(t=None):
     return datetime.fromtimestamp(t or time.time(), timezone.utc).strftime("%H:%M")
 
 
-def pick(marks, offers, n, now):
-    """До n пар из разных событий и для разных случаев: одни в зоне (максимум и минимум дня), делим зону с кем-то, остальное."""
-    good = {k: o for k, o in offers.items() if o and o["pay"] >= MIN_PAY and marks[k]["start"] - now >= MIN_H * 3600}
-    kinds = [lambda k: marks[k]["kind"] == "highest" and good[k]["share"] > .9, lambda k: marks[k]["kind"] == "lowest" and good[k]["share"] > .9,
-             lambda k: .35 < good[k]["share"] < .85] + [lambda k: True] * n
+def pick(marks, offers, n, now, limit=1e9):
+    """До n пар не дороже limit $ из разных событий и для разных случаев: одни в зоне (максимум и минимум дня), делим зону с кем-то, остальное."""
+    good = {k: o for k, o in offers.items() if o and o["pay"] >= MIN_PAY and marks[k]["start"] - now >= MIN_H * 3600 and o["money"] <= limit}
+    if any(m["kind"] == "other" for m in marks.values()):
+        good = {k: o for k, o in good.items() if o["share"] > .7}
+        kinds = [lambda k: True] * n
+    else:
+        kinds = [lambda k: marks[k]["kind"] == "highest" and good[k]["share"] > .9, lambda k: marks[k]["kind"] == "lowest" and good[k]["share"] > .9,
+                 lambda k: .35 < good[k]["share"] < .85] + [lambda k: True] * n
     res = []
     for fits in kinds:
         busy = {marks[k]["event"] for k in res}
@@ -48,6 +54,49 @@ def pick(marks, offers, n, now):
         if c and len(res) < n:
             res.append(max(c, key=lambda k: good[k]["pay"]))
     return res
+
+
+def load_other(net, now):
+    """Рынки не о погоде с большими ставками, в том же виде, что у lp_scan.load_markets."""
+    res, cur = {}, None
+    for _ in range(4):
+        j = net.ask(f"{lp.CLOB}/rewards/markets/multi", dict(order_by="rate_per_day", position="DESC", page_size=500, **({"next_cursor": cur} if cur else {}))) or {}
+        rows = [(sum(float(r.get("rate_per_day") or 0) for r in x.get("rewards_config") or []), x) for x in j.get("data") or []]
+        for rate, x in rows:
+            end = datetime.fromisoformat((x.get("end_date") or "2100-01-01 00:00:00+00").replace("+00", "+00:00").replace("+00:00:00", "+00:00")).timestamp()
+            if rate >= RICH and len(x["tokens"]) == 2 and "temperature" not in x["event_slug"] and end - now > FAR * 3600:
+                yes, no = (str(t["token_id"]) for t in x["tokens"])
+                res[yes] = dict(yes=yes, no=no, ic="", city=x["event_slug"][:46], date="", label=x.get("group_item_title") or "", rate=rate, kind="other", cond=x["condition_id"],
+                                size=float(x["rewards_min_size"]), zone=float(x["rewards_max_spread"]), tick=1.0, event=x["event_slug"], slug=x["event_slug"], start=end)
+        cur = j.get("next_cursor")
+        if not rows or rows[-1][0] < RICH or not cur or cur == "LTE=":
+            break
+    return res
+
+
+def fair_prices(marks, books):
+    """Погода -- по всем корзинам события, остальное -- середина стакана."""
+    res = lp.fair_prices({k: m for k, m in marks.items() if m["kind"] != "other"}, books)
+    for k, m in marks.items():
+        if m["kind"] == "other" and k in books and books[k][0] and books[k][1]:
+            res[k] = (books[k][0][0][0] + books[k][1][0][0]) / 2
+    return res
+
+
+def offer_other(m, book):
+    """Стоим на лучших чужих ценах, если они в зоне выплат, иначе у края зоны. Слишком широкий стакан не берём: цена там неизвестна."""
+    if not book or not book[0] or not book[1]:
+        return None
+    low, high = book[0][0][0], book[1][0][0]
+    mid, half = (low + high) / 2, min(m["zone"] - .5, max((high - low) / 2, 1))
+    bid, ask = float(-(-(mid - half) // 1)), float((mid + half) // 1)
+    if high - low > 2 * m["zone"] + GAP or not 12 <= mid <= 88 or not low <= bid < ask <= high:
+        return None
+    mine, others, mid = lp.score(m, book, bid, ask)
+    if not mine:
+        return None
+    share = mine / (mine + others)
+    return dict(bid=bid, ask=ask, mid=mid, others=others, share=share, pay=m["rate"] * share, cost=0, money=m["size"] * (bid + 100 - ask) / 100, size=m["size"])
 
 
 def without_own(book, pair):
@@ -184,7 +233,7 @@ class Check:
         for p in self.pairs:
             if p["on"] and p["k"] in books:
                 books[p["k"]] = without_own(books[p["k"]], p)
-        fair, real = lp.fair_prices(near, books), soft(self.ex.shares, default={})
+        fair, real = fair_prices(near, books), soft(self.ex.shares, default={})
         for p in self.pairs:
             m, book, f = p["m"], books.get(p["k"]), fair.get(p["k"])
             if not p["on"] or book is None or f is None:
@@ -330,6 +379,7 @@ def main():
     ap.add_argument("--live", action="store_true", help="поставить заявки на настоящем счёте")
     ap.add_argument("--minutes", type=float, default=60)
     ap.add_argument("--pairs", type=int, default=3)
+    ap.add_argument("--other", action="store_true", help="рынки не о погоде")
     ap.add_argument("--telegram", action="store_true")
     ap.add_argument("--out", default="data_mining/lp")
     a = ap.parse_args()
@@ -343,29 +393,30 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     net = lp.Net(8)
     with ThreadPoolExecutor(6) as pool, open(os.path.join(a.out, f"check_{datetime.now(timezone.utc):%Y-%m-%d_%H%M}.jsonl"), "w", encoding="utf-8") as raw:
-        marks = lp.load_markets(net, pool, time.time())
+        marks = load_other(net, time.time()) if a.other else lp.load_markets(net, pool, time.time())
 
         def snap():
             books = lp.load_books(net, pool, list(marks))
-            fair = lp.fair_prices(marks, books)
-            return books, fair, {k: lp.offer(m, books.get(k), fair.get(k)) for k, m in marks.items()}
+            fair = fair_prices(marks, books)
+            return books, fair, {k: offer_other(m, books.get(k)) if a.other else lp.offer(m, books.get(k), fair.get(k)) for k, m in marks.items()}
         fair0 = snap()[1]
         time.sleep(45)                                    # берём только рынки, где цена сейчас стоит на месте
         books, fair, offers = snap()
         offers = {k: o for k, o in offers.items() if o and abs(fair[k] - fair0.get(k, -99)) < 1}
-        keys = pick(marks, offers, a.pairs + 2, time.time())
+        ex = Exchange(connect()) if a.live else None
+        balance = ex.balance() if ex else 1e9
+        keys = pick(marks, offers, a.pairs + 2, time.time(), balance)
         if not keys:
             print("no suitable markets now")
             return tell("Проверка выплат: сейчас нет подходящих рынков")
-        if not a.live:
+        if not ex:
             for k in keys[:a.pairs]:
                 m, o = marks[k], offers[k]
                 print(f"  {m['city']} {m['date'][5:]} {m['label']}: YES {o['bid']:g}c + NO {round(100 - o['ask'], 1):g}c x{m['size']:g}, ${o['money']:.1f}, rate {m['rate']:.0f}/day, my share by formula {100 * o['share']:.0f}%")
             print("DRY RUN: nothing placed; add --live to place")
             return None
-        ex = Exchange(connect())
         check = Check(net, pool, ex, a.minutes, raw)
-        check.balance = ex.balance()
+        check.balance = balance
         print(f"{check.day} {clock()} UTC, on the account ${check.balance:.2f}, until {clock(check.end)} UTC", flush=True)
         base = soft(ex.earned, check.day, default={}) or {}
         on_signal(quit_now)
