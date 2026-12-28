@@ -402,6 +402,7 @@ class Grid:
         self.loaded = self.scanned = self.shown = 0.0
         self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
+        self.date, self.past = day(), (0.0, 0.0, 0)      # для суточного итога: выплаты, итог исполнений и их число на начало суток
 
     def log(self, **x):
         self.raw.write(json.dumps(dict(t=round(time.time()), **x), default=str) + "\n")
@@ -427,7 +428,8 @@ class Grid:
             self.pos.append(dict(k=p["k"], m=p["m"], token=leg["token"], yes=leg["yes"], n=n, cost=leg["cents"], t=now, id=None, sell=None, got=0.0))
         side = "YES" if leg["yes"] else "NO"
         print(f"{clock()} FILLED {side} {n:g} at {leg['cents']:g}c {p['m']['name']}", flush=True)
-        self.tell(f"Исполнили заявку: {side} {n:g} шт. по {leg['cents']:g}¢, {p['m']['name']}. Продаю")
+        if self.a.live:
+            self.tell(f"Исполнили заявку: {side} {n:g} шт. по {leg['cents']:g}¢, {p['m']['name']}. Продаю")
 
     def drop(self, pairs, now):
         """Снимает пары и дозабирает исполнения, случившиеся до снятия."""
@@ -603,12 +605,28 @@ class Grid:
               + (f", refused: {self.why[:90]}" if self.why else ""), flush=True)
         self.why = ""
 
+    def daily(self, now):
+        """После полуночи UTC: итог суток в Telegram; на бумаге выплата приходит на счёт, как на бирже."""
+        if day(now) == self.date:
+            return
+        new = self.pay, self.flow + self.value, self.fills
+        pay, res, n = (x - y for x, y in zip(new, self.past))
+        if self.a.paper and pay >= 1:                    # меньше $1 биржа не платит
+            self.ex.cash += pay
+        text = f"{self.date}: выплаты по формуле ${pay:.2f}, исполнений {n}, итог по ним ${res:+.2f}, вместе ${pay + res:+.2f}. Пар {len(self.pairs)}, купленного на ${self.value:.0f}"
+        if self.a.live and self.date in self.earn:
+            text += f". Биржа начислила ${self.earn[self.date]:.2f}"
+        self.log(event="day", date=self.date, pay=pay, result=res, fills=n)
+        self.date, self.past = day(now), new
+        self.tell(text)
+
     def run(self):
         last, end = time.time(), self.start + self.a.hours * 3600
         while time.time() < end:
             now = time.time()
             soft(self.step, now, now - last)
             last = now
+            soft(self.daily, now)
             if now - self.shown >= SHOW:
                 self.line(now)
                 self.shown = now
@@ -667,7 +685,7 @@ def main():
         from .telegram_client import TelegramClient
         cfg = Config("config/config.yaml")
         tg = TelegramClient(cfg.telegram.token, cfg.telegram.chat_id)
-        tell = lambda text: soft(tg.send_message, html.escape(text))
+        tell = lambda text: soft(tg.send_message, html.escape(text if a.live else f"На бумаге. {text}"))
     os.makedirs(a.out, exist_ok=True)
     net = lp.Net(8)
     with ThreadPoolExecutor(6) as pool:
