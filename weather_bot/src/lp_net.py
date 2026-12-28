@@ -441,6 +441,7 @@ class Grid:
         self.start, self.marks, self.pairs, self.pos, self.ids, self.legs, self.ban, self.mid = time.time(), {}, {}, [], set(), {}, {}, {}
         self.loaded = self.scanned = self.shown = 0.0
         self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
+        self.by = defaultdict(lambda: [0.0, 0.0])        # то же по рынкам: выплаты по формуле, деньги за купленное и проданное
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
         self.date, self.past = day(), (0.0, 0.0, 0)      # для суточного итога: выплаты, итог исполнений и их число на начало суток
 
@@ -448,13 +449,21 @@ class Grid:
         self.raw.write(json.dumps(dict(t=round(time.time()), **x), default=str) + "\n")
         self.raw.flush()
 
+    def paid(self, m, usd):
+        self.pay += usd
+        self.by[m["name"]][0] += usd
+
+    def spent(self, m, usd):
+        self.flow += usd
+        self.by[m["name"]][1] += usd
+
     def state(self, i, own):
         """(исполнено, стоит ли) -- из общего списка, а для пропавшей заявки отдельным запросом."""
         return (own[i], True) if i in own else soft(self.ex.matched, i)
 
     def bought(self, p, leg, got, now):
         n, leg["got"] = got - leg["got"], got
-        self.flow -= leg["cents"] * n / 100
+        self.spent(p["m"], -leg["cents"] * n / 100)
         self.log(event="fill", name=p["m"]["name"], side="YES" if leg["yes"] else "NO", n=n, cents=leg["cents"])
         if self.a.edge and leg["cents"] <= TICKET:
             self.tickets += 1
@@ -529,7 +538,7 @@ class Grid:
             self.ex.cancel([x["id"]])
         r = self.state(x["id"], own or {})
         if r and r[0] > x["got"]:
-            self.flow += x["sell"] * (r[0] - x["got"]) / 100
+            self.spent(x["m"], x["sell"] * (r[0] - x["got"]) / 100)
             x["n"], x["got"] = x["n"] - (r[0] - x["got"]), r[0]
         if own is None or r and not r[1]:
             x["id"] = None
@@ -555,7 +564,8 @@ class Grid:
                     self.recall(x)
                     if x["n"] >= .01:
                         n, usd = soft(self.ex.dump, x["token"], int(100 * x["n"]) / 100, floor, default=(0.0, 0.0))
-                        self.flow, x["n"] = self.flow + usd, x["n"] - n
+                        self.spent(x["m"], usd)
+                        x["n"] -= n
                 elif not hurry and x["n"] >= 5 and (x["id"] is None or abs(x["sell"] - high) > .01 or now > x["until"] - 300):
                     self.recall(x)
                     if x["n"] >= 5:
@@ -596,12 +606,13 @@ class Grid:
         want = {k: self.quote(k, m, books.get(k)) for k, m in look.items()}
         for x in self.pos:                               # заявка на продажу купленного тоже стоит в зоне выплат
             if x["id"] and books.get(x["k"]):
-                self.pay += pay_at(x["m"], books[x["k"]], *((None, x["sell"]) if x["yes"] else (100 - x["sell"], None))) * dt / 86400
+                self.paid(x["m"], pay_at(x["m"], books[x["k"]], *((None, x["sell"]) if x["yes"] else (100 - x["sell"], None))) * dt / 86400)
         move = []
         for k, p in self.pairs.items():
             q, pay = want[k], pay_at(p["m"], books.get(k) or ([], []), p["bid"], p["ask"])
             off = p["m"]["zone"] / 10 if self.own else .01         # на сколько центов можно стоять ближе к середине, чем нужно
-            self.pay, self.held = self.pay + pay * dt / 86400, self.held + dt / 3600
+            self.paid(p["m"], pay * dt / 86400)
+            self.held += dt / 3600
             if not q or p["bid"] > q["bid"] + off or p["ask"] < q["ask"] - off or pay < WORTH * q["pay"] or now > p["until"] - 300:
                 move.append(p)
         cash = soft(self.ex.balance, default=0.0) if full or move else 0.0
@@ -645,7 +656,11 @@ class Grid:
         ids = [leg["id"] for p in self.pairs.values() for leg in p["legs"]]
         n = soft(self.ex.scoring, ids, default=0) if ids else 0
         got = sum(self.earn.values()) - (self.base or 0)
-        self.log(event="line", pairs=len(self.pairs), counted=n, earned=got, formula=self.pay, fills=self.fills, flow=self.flow, value=self.value, held=self.held, errors=dict(self.net.err))
+        held = defaultdict(float)
+        for x in self.pos:
+            held[x["m"]["name"]] += x["n"] * x.get("fair", x["cost"]) / 100
+        top = sorted(([k, round(p, 3), round(f + held[k], 3)] for k, (p, f) in self.by.items()), key=lambda r: -r[1] - r[2])
+        self.log(event="line", top=top[:5], low=top[5:][-5:], pairs=len(self.pairs), counted=n, earned=got, formula=self.pay, fills=self.fills, flow=self.flow, value=self.value, held=self.held, errors=dict(self.net.err))
         print(f"{clock()} pairs {len(self.pairs)}, orders counted {n} of {len(ids)}, accrued ${got:.2f}, formula ${self.pay:.2f}, fills {self.fills}{f' and {self.tickets} tickets' if self.tickets else ''}, result of fills ${self.flow + self.value:+.2f}, holding ${self.value:.0f}"
               + (f", refused: {self.why[:90]}" if self.why else ""), flush=True)
         self.why = ""
