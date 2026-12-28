@@ -56,6 +56,7 @@ QUICK = .5                                      # часов ждём возвр
 SLACK = .6                                      # доля защиты, при которой уже стоящая пара остаётся
 WIDE = 6                                        # центов ниже середины: дешевле купленное по рынку не продаём
 PAST = 14                                       # суток: по сделкам за этот срок судим, насколько рынок спокойный
+SURE = 300                                      # секунд: столько должен держаться убыток, чтобы сработал --stop: сразу после исполнения стакан бывает пустым, и середина врёт
 PAUSE = 600                                     # секунд: не трогаем рынок, заявку на котором биржа не приняла
 # Контракты биржи по видам рынков (lp.KIND): каждому счёт отдельно разрешает забирать доллары и отдавать купленное
 CONTRACTS = dict(v2="0xe3333700ca9d93003f00f0f71f8515005f6c00aa", neg="0xe2222d279d744050d28e00520010520000310f59", std="0xe111180000d2663c0091e4f400237545b87b996b")
@@ -492,6 +493,7 @@ class Grid:
         self.by = defaultdict(lambda: [0.0, 0.0])        # то же по рынкам: выплаты по формуле, деньги за купленное и проданное
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
         self.barred = set()                              # виды рынков, где у счёта нет разрешений
+        self.bad = 0                                     # с какого времени убыток больше --stop; новых заявок в это время не ставим
         self.seen = 0                                    # после какого исполнения проверили, на что ещё хватает денег
         self.cond, self.real, self.before = {}, {}, {}   # рынок по имени; что начислила биржа по дням и рынкам, и что было начислено до запуска
         self.date, self.past = day(), (0.0, 0.0, 0)      # для суточного итога: выплаты, итог исполнений и их число на начало суток
@@ -704,7 +706,7 @@ class Grid:
         self.drop(move, now)
         busy = {x["k"] for x in self.pos}
         for k in keys:
-            if k not in self.pairs and k not in busy and want[k]["need"] <= cash and now > self.ban.get(k, 0):
+            if not self.bad and k not in self.pairs and k not in busy and want[k]["need"] <= cash and now > self.ban.get(k, 0):
                 self.put(k, want[k], time.time())
 
     def watch(self):
@@ -765,7 +767,8 @@ class Grid:
             if now - self.shown >= SHOW:
                 self.line(now)
                 self.shown = now
-            if self.flow + self.value < -self.a.stop:
+            self.bad = (self.bad or now) if self.flow + self.value < -self.a.stop else 0
+            if self.bad and now - self.bad >= SURE:
                 print(f"{clock()} STOP: loss limit ${self.a.stop:g}", flush=True)
                 break
             while time.time() < now + STEP - FAST:
@@ -819,7 +822,7 @@ def main():
     ap.add_argument("--cost", type=float, default=2, help="во сколько $ обходится одно исполнение: выплата рынка должна быть больше ожидаемых исполнений; у краёв цена своя; 0 -- не учитывать")
     ap.add_argument("--care", type=float, default=1, help="с --edge и --cheap: во сколько раз считать исполнения дороже, чем в среднем по истории: больше -- дальше от середины и только тихие рынки")
     ap.add_argument("--wait", type=float, default=8, help="сколько часов ждать возврата цены, продавая купленное не дешевле, чем куплено; 0 -- продать через 5 минут")
-    ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, после которого всё снимается")
+    ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, который держится 5 минут: после него всё снимается")
     ap.add_argument("--telegram", action="store_true")
     ap.add_argument("--out", default="data_mining/lp")
     a = ap.parse_args()
