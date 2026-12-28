@@ -495,6 +495,7 @@ class Grid:
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
         self.barred = set()                              # виды рынков, где у счёта нет разрешений
         self.bad = 0                                     # с какого времени убыток больше --stop; новых заявок в это время не ставим
+        self.done = False                                # проверка --check не прошла: новых заявок больше не ставим, только продаём купленное
         self.seen = 0                                    # после какого исполнения проверили, на что ещё хватает денег
         self.cond, self.real, self.before = {}, {}, {}   # рынок по имени; что начислила биржа по дням и рынкам, и что было начислено до запуска
         self.date, self.past = day(), (0.0, 0.0, 0)      # для суточного итога: выплаты, итог исполнений и их число на начало суток
@@ -707,7 +708,7 @@ class Grid:
         self.drop(move, now)
         busy = {x["k"] for x in self.pos}
         for k in keys:
-            if not self.bad and k not in self.pairs and k not in busy and want[k]["need"] <= cash and now > self.ban.get(k, 0):
+            if not self.bad and not self.done and k not in self.pairs and k not in busy and want[k]["need"] <= cash and now > self.ban.get(k, 0):
                 self.put(k, want[k], time.time())
 
     def watch(self):
@@ -768,8 +769,17 @@ class Grid:
         self.tell(f"Проверка через {self.a.check:g} ч: начислено ${got:.2f}, по формуле ${self.pay:.2f}, итог исполнений ${res:+.2f}. " + ("Сходится, работаю дальше" if good else "Не сходится: всё снимаю"))
         return good
 
+    def close(self):
+        """Снимает все пары и пробует сразу продать купленное. True -- продавать больше нечего."""
+        now = time.time()
+        soft(self.drop, list(self.pairs.values()), now)
+        if self.pos:
+            books = lp.load_books(self.net, self.pool, [x["k"] for x in self.pos])
+            soft(self.sell, books, {}, now, True)
+        return not self.pos
+
     def run(self):
-        last, end, check = time.time(), self.start + self.a.hours * 3600, self.a.live and self.a.check
+        last, end, check, told = time.time(), self.start + self.a.hours * 3600, self.a.live and 3600 * self.a.check, False
         while time.time() < end:
             now = time.time()
             soft(self.step, now, now - last)
@@ -779,13 +789,18 @@ class Grid:
                 self.line(now)
                 self.shown = now
             self.bad = (self.bad or now) if self.flow + self.value < -self.a.stop else 0
-            if self.bad and now - self.bad >= SURE:
-                print(f"{clock()} STOP: loss limit ${self.a.stop:g}", flush=True)
-                break
-            if check and now - self.start >= 3600 * check:
-                check = 0
-                if not self.passed(now):
+            over = self.bad and now - self.bad >= SURE
+            if check and now - self.start >= check * (2 if self.pos else 1):    # купленное ещё не продано: его цена пока догадка, ждём
+                check, self.done = 0, not self.passed(now)
+            if over or self.done:
+                if soft(self.close):
+                    if over:
+                        print(f"{clock()} STOP: loss limit ${self.a.stop:g}", flush=True)
                     break
+                if not told:                             # стакан пустой, купленное сейчас не продать: ждём покупателя, а не бросаем
+                    print(f"{clock()} NO NEW ORDERS: only selling what was bought", flush=True)
+                    self.tell("Новых заявок не ставлю, продаю купленное: сейчас его никто не покупает по нормальной цене")
+            told = over or self.done
             while time.time() < now + STEP - FAST:
                 time.sleep(FAST)
                 soft(self.watch)
@@ -793,13 +808,9 @@ class Grid:
 
     def finish(self):
         """Снимает всё своё, продаёт купленное, возвращает оставшиеся заявки."""
-        now = time.time()
-        soft(self.drop, list(self.pairs.values()), now)
         for _ in range(3):
-            if not self.pos:
+            if soft(self.close):
                 break
-            books = lp.load_books(self.net, self.pool, [x["k"] for x in self.pos])
-            soft(self.sell, books, {}, now, True)
             time.sleep(5)
         own = soft(self.ex.open, default={})
         return self.ex.cancel([i for i in own if i in self.ids or i in self.ex.stray])
@@ -814,11 +825,11 @@ class Grid:
         self.line(time.time())
         got, hours, res = sum(self.earn.values()) - (self.base or 0), (time.time() - self.start) / 3600, self.flow + self.value
         t = [f"RESULT {hours:.1f} h, pairs on average {self.held / max(hours, .01):.1f}", f"accrued by the exchange ${got:.2f}, formula ${self.pay:.2f}; fills {self.fills}, result of fills ${res:+.2f}",
-             f"on the account ${balance:.2f} -> ${soft(self.ex.balance, default=0.0):.2f} (rewards are paid after 00:00 UTC)", *(f"POSITION LEFT: {'YES' if x['yes'] else 'NO'} {x['n']:g} {x['m']['name']}" for x in self.pos),
+             f"on the account ${balance:.2f} -> ${soft(self.ex.balance, default=0.0):.2f} (rewards are paid after 00:00 UTC)", *(f"POSITION LEFT, SELL IT ON THE SITE: {'YES' if x['yes'] else 'NO'} {x['n']:g} bought at {x['cost']:g}c {x['m']['name']}" for x in self.pos),
              f"MY ORDERS LEFT: {len(left)}" + (f" -> REMOVE BY HAND: {left}" if left else "")]
         print("\n".join(t + (self.compare() if self.a.live else [])), flush=True)
         return (f"Сеть пар: {hours:.1f} ч, пар в среднем {self.held / max(hours, .01):.0f}. Начислено ${got:.2f} (по формуле ${self.pay:.2f}), исполнений {self.fills}, итог по ним ${res:+.2f}. "
-                + (f"Осталось купленное: {len(self.pos)}. " if self.pos else "") + (f"НЕ СНЯЛИСЬ {len(left)} заявок, снимите их на сайте" if left else "Все заявки сняты"))
+                + "".join(f"Осталось купленное, продайте его на сайте: {'Yes' if x['yes'] else 'No'} {x['n']:g} шт. по {x['cost']:g}¢, {x['m']['name']}. " for x in self.pos) + (f"НЕ СНЯЛИСЬ {len(left)} заявок, снимите их на сайте" if left else "Все заявки сняты"))
 
 
 def main():
@@ -837,8 +848,8 @@ def main():
     ap.add_argument("--cost", type=float, default=2, help="во сколько $ обходится одно исполнение: выплата рынка должна быть больше ожидаемых исполнений; у краёв цена своя; 0 -- не учитывать")
     ap.add_argument("--care", type=float, default=1, help="с --edge и --cheap: во сколько раз считать исполнения дороже, чем в среднем по истории: больше -- дальше от середины и только тихие рынки")
     ap.add_argument("--wait", type=float, default=8, help="сколько часов ждать возврата цены, продавая купленное не дешевле, чем куплено; 0 -- продать через 5 минут")
-    ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, который держится 5 минут: после него всё снимается")
-    ap.add_argument("--check", type=float, default=0, help="на счёте: через сколько часов сверить начисленное с формулой и остановиться, если его меньше половины или исполнения съели всё; 0 -- не сверять")
+    ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, который держится 5 минут: после него всё снимается, а купленное продаётся; если стакан пустой, ждём покупателя")
+    ap.add_argument("--check", type=float, default=0, help="на счёте: через сколько часов сверить начисленное с формулой и остановиться, если его меньше половины или исполнения съели всё; пока купленное не продано, ждём до двух таких сроков; 0 -- не сверять")
     ap.add_argument("--telegram", action="store_true")
     ap.add_argument("--out", default="data_mining/lp")
     a = ap.parse_args()
