@@ -22,6 +22,7 @@ lp_net.py — сеть маленьких пар ради выплат за ли
     python -m src.lp_net --edge --paper 20 --hours 8 --pairs 100 --wait 2   то же у краёв
     python -m src.lp_net --edge --cheap --care 4 --paper 20 --pairs 100 --wait 4 --hours 8    и у краёв, и одиночные заявки
     python -m src.lp_net --live --hours 8 --pairs 10 --stop 4 --telegram    на счёте; убыток $4 останавливает
+    python -m src.lp_net --live --edge --part 0 --hours 19 --check 3        на счёте; через 3 часа сам сверит начисления и решит, работать ли дальше
 """
 import argparse
 import html
@@ -757,8 +758,18 @@ class Grid:
         self.date, self.past = day(now), new
         self.tell(text)
 
+    def passed(self, now):
+        """Проверка через --check часов: биржа начислила хотя бы половину обещанного формулой, и начисленное больше убытка по исполнениям."""
+        self.line(now)
+        got, res = sum(self.earn.values()) - (self.base or 0), self.flow + self.value
+        good = got >= self.pay / 2 and got + res > 0
+        self.log(event="check", earned=got, formula=self.pay, result=res, good=good)
+        print(f"{clock()} CHECK after {self.a.check:g} h: accrued ${got:.2f}, formula ${self.pay:.2f}, result of fills ${res:+.2f}: {'OK, GOING ON' if good else 'NOT ENOUGH, STOP'}", flush=True)
+        self.tell(f"Проверка через {self.a.check:g} ч: начислено ${got:.2f}, по формуле ${self.pay:.2f}, итог исполнений ${res:+.2f}. " + ("Сходится, работаю дальше" if good else "Не сходится: всё снимаю"))
+        return good
+
     def run(self):
-        last, end = time.time(), self.start + self.a.hours * 3600
+        last, end, check = time.time(), self.start + self.a.hours * 3600, self.a.live and self.a.check
         while time.time() < end:
             now = time.time()
             soft(self.step, now, now - last)
@@ -771,6 +782,10 @@ class Grid:
             if self.bad and now - self.bad >= SURE:
                 print(f"{clock()} STOP: loss limit ${self.a.stop:g}", flush=True)
                 break
+            if check and now - self.start >= 3600 * check:
+                check = 0
+                if not self.passed(now):
+                    break
             while time.time() < now + STEP - FAST:
                 time.sleep(FAST)
                 soft(self.watch)
@@ -823,6 +838,7 @@ def main():
     ap.add_argument("--care", type=float, default=1, help="с --edge и --cheap: во сколько раз считать исполнения дороже, чем в среднем по истории: больше -- дальше от середины и только тихие рынки")
     ap.add_argument("--wait", type=float, default=8, help="сколько часов ждать возврата цены, продавая купленное не дешевле, чем куплено; 0 -- продать через 5 минут")
     ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, который держится 5 минут: после него всё снимается")
+    ap.add_argument("--check", type=float, default=0, help="на счёте: через сколько часов сверить начисленное с формулой и остановиться, если его меньше половины или исполнения съели всё; 0 -- не сверять")
     ap.add_argument("--telegram", action="store_true")
     ap.add_argument("--out", default="data_mining/lp")
     a = ap.parse_args()
