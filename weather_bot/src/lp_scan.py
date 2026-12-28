@@ -10,6 +10,7 @@ lp_scan.py — выплаты за лимитные заявки (liquidity rewa
 Пара -- это купить Yes по цене bid и купить No по цене 100 - ask. В пустом рынке середину задаёт сама пара, поэтому её
 центр -- не середина чужого стакана, а честная цена: в первые часы стаканы широкие и сумма середин по корзинам 120-200
 вместо 100. Рынки берутся только на завтра и послезавтра: в день события заявки исполняют те, кто раньше видит термометр.
+Кроме максимальной температуры выплаты есть и на рынках минимальной (восемь городов).
 
 Только чтение открытых адресов, ключи не нужны, заявок скрипт не ставит. Запуск из папки weather_bot:
     python -m src.lp_scan --bank 100              список лучших пар сейчас на такой банк
@@ -21,6 +22,7 @@ lp_scan.py — выплаты за лимитные заявки (liquidity rewa
 import argparse
 import csv
 import glob
+import html
 import json
 import os
 import re
@@ -40,7 +42,8 @@ GAMMA, CLOB, DATA = "https://gamma-api.polymarket.com", "https://clob.polymarket
 MONTHS = "january february march april may june july august september october november december".split()
 STEP, PICK, CONF = 20, 300, 600         # секунды: опрос стаканов, пересмотр набора пар, обновление ставок
 STOP_H, MIN_H = 1, 4                    # часов до начала дня события: когда снимаем пару и позже чего не ставим новую
-HALF = {3: .8, 2: 1.0, 1: 2.0}          # расстояние заявки от центра, центы: во что обходятся исполнения пары по 20 за сутки, $
+HALF = {4: 7, 3: 10, 2: 14, 1: 25}      # расстояние заявки от центра, центы: во что обходятся исполнения пары по 20 за сутки, $
+KINDS = ("highest", "lowest")
 TIGHT, POWER = 5, 1.25                  # стакан не шире -- верим его середине; степень для корзин с широким стаканом
 PER_EVENT = 3                           # корзин одного события в наборе
 KEEP = 1.3                              # новая пара должна быть настолько выгоднее, чтобы вытеснить стоящую
@@ -91,23 +94,24 @@ def short(label):
 def load_markets(net, pool, now):
     """{токен Yes: корзина}: все города, события с выплатами, до начала которых больше STOP_H часов."""
     def one(a):
-        ic, d = a
+        kind, ic, d = a
         t0 = datetime(d.year, d.month, d.day, tzinfo=ZoneInfo(CITIES[ic]["tz"])).timestamp()
         if t0 - now < STOP_H * 3600:
             return {}
-        slug = f"highest-temperature-in-{CITIES[ic]['slug']}-on-{MONTHS[d.month - 1]}-{d.day}-{d.year}"
+        slug = f"{kind}-temperature-in-{CITIES[ic]['slug']}-on-{MONTHS[d.month - 1]}-{d.day}-{d.year}"
         e, out = net.ask(f"{GAMMA}/events/slug/{slug}"), {}
         for m in (e or {}).get("markets") or []:
             t = as_list(m.get("clobTokenIds"))
             rate = sum(float(r.get("rewardsDailyRate") or 0) for r in m.get("clobRewards") or [])
             if len(t) == 2 and not m.get("closed"):
-                out[t[0]] = dict(yes=t[0], no=t[1], ic=ic, city=CITIES[ic]["name"], date=str(d), label=short(m.get("groupItemTitle") or ""), rate=rate,
+                out[t[0]] = dict(yes=t[0], no=t[1], ic=ic, city=CITIES[ic]["name"], date=str(d), label=("min " if kind == "lowest" else "") + short(m.get("groupItemTitle") or ""),
+                                 rate=rate, kind=kind, cond=m.get("conditionId"),
                                  size=float(m.get("rewardsMinSize") or 20), zone=float(m.get("rewardsMaxSpread") or 0),
                                  tick=100 * float(m.get("orderPriceMinTickSize") or .01), event=e["id"], slug=slug, start=t0)
         return out if any(m["rate"] for m in out.values()) else {}
     today = datetime.fromtimestamp(now, timezone.utc).date()
     res = {}
-    for x in pool.map(one, [(ic, today + timedelta(days=k)) for ic in CITIES for k in (0, 1, 2, 3)]):
+    for x in pool.map(one, [(kind, ic, today + timedelta(days=k)) for kind in KINDS for ic in CITIES for k in (0, 1, 2, 3)]):
         res.update(x)
     return res
 
@@ -208,18 +212,18 @@ def scan(net, pool, bank, telegram):
     if not best:
         print("nothing to quote now")
         return
-    print(f"{'city':14s}{'date':7s}{'bucket':>8s}{'rate':>6s}{'others':>8s}{'share':>7s}{'$/day':>7s}{'money':>7s}   orders")
+    print(f"{'city':14s}{'date':7s}{'bucket':>12s}{'rate':>6s}{'others':>8s}{'share':>7s}{'$/day':>7s}{'money':>7s}   orders")
     msg = []
     for k in best:
         m, o = marks[k], offers[k]
         yes, no = f"{o['bid']:g}", f"{round(100 - o['ask'], 1):g}"
-        print(f"{m['city'][:13]:14s}{m['date'][5:]:7s}{m['label']:>8s}{m['rate']:6.0f}{o['others']:8.1f}{100 * o['share']:6.0f}%{o['pay']:7.1f}{o['money']:7.1f}   "
+        print(f"{m['city'][:13]:14s}{m['date'][5:]:7s}{m['label']:>12s}{m['rate']:6.0f}{o['others']:8.1f}{100 * o['share']:6.0f}%{o['pay']:7.1f}{o['money']:7.1f}   "
               f"{'BUY YES ' + yes + 'c + BUY NO ' + no + 'c':31s}polymarket.com/event/{m['slug']}")
         msg.append(f"{m['city']} {m['date'][5:]} {m['label']}: Yes по {yes}¢ и No по {no}¢, по {m['size']:.0f} шт. Ставка ${m['rate']:.0f}, доля сейчас {100 * o['share']:.0f}%")
     s = [sum(offers[k][f] for k in best) for f in ("money", "pay")]
     print(f"total: {len(best)} pairs, money ${s[0]:.0f}, reward if nothing changes ${s[1]:.0f} per day (it will: others join)")
     if telegram:
-        telegram.send_message(f"Пары заявок ради выплат, банк ${bank:.0f}:\n" + "\n".join(msg))
+        telegram.send_message(html.escape(f"Пары заявок ради выплат, банк ${bank:.0f}:\n" + "\n".join(msg)))
 
 
 # ───────────────────────── на бумаге ─────────────────────────
@@ -318,7 +322,7 @@ class Paper:
              f"pairs now {len(self.active)}, money in open positions ${self.tied():.0f}, network errors {dict(self.net.err)}"]
         for k, r in sorted(self.reward.items(), key=lambda x: -x[1])[:12]:
             m = self.known[k]
-            t.append(f"  {m['city'][:13]:14s}{m['date'][5:]} {m['label']:>8s} rate {m['rate']:.0f}: reward ${r:.2f}, position {self.pos[k]:+.0f}")
+            t.append(f"  {m['city'][:13]:14s}{m['date'][5:]} {m['label']:>12s} rate {m['rate']:.0f}: reward ${r:.2f}, position {self.pos[k]:+.0f}")
         with open(self.txt + ".tmp", "w", encoding="utf-8") as f:
             json.dump(dict(rewards=pay, hours=hours), f)
             f.write("\n" + "\n".join(t) + "\n")
