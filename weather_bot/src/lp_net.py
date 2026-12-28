@@ -9,8 +9,8 @@ lp_net.py — сеть маленьких пар ради выплат за ли
 Пара снимается и тогда, когда чужих перед ней не осталось: это проверяется каждые FAST секунд.
 
 Режим --edge берёт рынки, где середина ближе 10¢ к нулю или к сотне. Там биржа засчитывает меньшую из двух сторон, поэтому обе
-заявки стоят на половине зоны выплат от середины: одна покупает за доли цента, другая -- за 90-99¢, глубже чужих. Исполняют
-такие пары редко, а продать купленное обычно удаётся на шаг дороже.
+заявки стоят на одном расстоянии от середины: одна покупает за доли цента, другая -- за 90-99¢, глубже чужих. Исполняют такие
+пары редко, а продать купленное обычно удаётся на шаг дороже.
 
 Запуск из папки weather_bot; на счёте -- с polymarket-client в PYTHONPATH, ключ берётся из ~/.weather_bot_env:
     python -m src.lp_net                                                    показать пары, ничего не ставить
@@ -41,7 +41,7 @@ MIDDLE = dict(calm=500, pay=.5, event=2, ban=6 * 3600)
 EDGE = dict(calm=1e9, pay=.1, event=3, ban=3600)
 SKIP = "temperature", "-say-"                   # погода и «что скажет такой-то»: там цена прыгает за секунды
 LOW, HIGH = 10, 90                              # центы: ближе к краям биржа засчитывает только пару, для них режим --edge
-KEEP, WORTH = 1.25, .7                          # запас стоящей паре; доля лучшей выплаты, при которой заявки не двигаем
+KEEP, WORTH, KEPT = 1.25, .7, .8                # запас стоящей паре; доля лучшей выплаты и лучшего итога, при которых заявки не двигаем
 LIFE, EXIT = 3600, 300                          # секунд: срок заявки, продажа лимитной заявкой
 TICKET = 1                                      # центов: купленное не дороже не продаём, это билет за копейки, и пару ставим снова
 SLACK = .6                                      # доля защиты, при которой уже стоящая пара остаётся
@@ -104,25 +104,49 @@ def quote(m, book, deep=0, guard=0):
     return dict(bid=bid, ask=ask, pay=pay, need=m["size"] * max(bid, 100 - ask) / 100) if pay else None      # need: биржа сверяет с балансом каждую заявку отдельно
 
 
-def quote_edge(m, book):
-    """Пара у края: обе заявки на половине зоны от середины, но не ближе чужих. None -- рынок не у края или чужих в зоне нет."""
+def toll(q, trades):
+    """Во что обходятся за сутки исполнения пары у края, $: чем ближе к середине и чаще сделки, тем дороже. Подобрано по 14 дням
+    сделок на 591 рынке, живых и закрывшихся."""
+    return .065 * math.sqrt(trades) * q["near"] / q["far"]
+
+
+def quote_edge(m, book, part=.5, trades=1.0, old=None):
+    """Пара у края: обе заявки на одном расстоянии от середины, но не ближе чужих. part -- расстояние в долях зоны; 0 -- то, где
+    выплата минус цена исполнений больше всего, а стоящая пара old остаётся, пока почти не хуже. None -- не край или чужих в зоне нет."""
     if not book:
         return None
     bids, asks = ([x for x in side if x[1] >= m["size"]] for side in book)
     if not bids or not asks:
         return None
-    bid, ask, tick = bids[0][0], asks[0][0], lp.TICK.get(m["yes"], 1.0)
-    mid, half = (bid + ask) / 2, (ask - bid) / 2
+    top, low, tick = bids[0][0], asks[0][0], lp.TICK.get(m["yes"], 1.0)
+    mid, half = (top + low) / 2, (low - top) / 2
     near = min(mid, 100 - mid)                           # до края
     if near >= LOW or half <= 0:
         return None
-    far = max(half, min(m["zone"] / 2, near - tick))
-    cheap = max(tick, math.floor((near - far) / tick + 1e-6) * tick)
-    dear = math.ceil((near + max(far, near - cheap)) / tick - 1e-6) * tick
-    bid, ask = (min(cheap, bid), max(dear, ask)) if mid < 50 else (min(100 - dear, bid), max(100 - cheap, ask))
-    bid, ask = round(bid, 2), round(ask, 2)
-    pay = pay_at(m, book, bid, ask)
-    return dict(bid=bid, ask=ask, pay=pay, need=m["size"] * max(bid, 100 - ask) / 100) if pay else None
+
+    def pair(bid, ask):
+        pay = pay_at(m, book, bid, ask)
+        return dict(bid=bid, ask=ask, pay=pay, need=m["size"] * max(bid, 100 - ask) / 100, near=near, far=max(ask - mid if mid < 50 else mid - bid, .1)) if pay else None
+
+    def at(far):
+        far = max(half, min(far, near - tick))
+        cheap = max(tick, math.floor((near - far) / tick + 1e-6) * tick)
+        dear = math.ceil((near + max(far, near - cheap)) / tick - 1e-6) * tick
+        bid, ask = (min(cheap, top), max(dear, low)) if mid < 50 else (min(100 - dear, top), max(100 - cheap, low))
+        return pair(round(bid, 2), round(ask, 2))
+
+    if part:
+        return at(m["zone"] * part)
+    net = lambda q: q["pay"] - toll(q, trades)
+    best = at(0)
+    if not best or best["pay"] < EDGE["pay"]:            # дальше от середины платят ещё меньше
+        return best
+    best = max((q for q in map(at, (half + .25 * i for i in range(1 + int(4 * max(0, m["zone"] - half))))) if q), key=net)
+    if old and old["bid"] < top + .01 and old["ask"] > low - .01:
+        q = pair(old["bid"], old["ask"])
+        if q and net(q) > KEPT * net(best) > 0:
+            return q
+    return best
 
 
 class Risk:
@@ -163,18 +187,12 @@ class Risk:
         return self.mem.get(m["cond"], (0, None))[1]
 
 
-def toll(m, q, trades):
-    """Во что обходятся за сутки исполнения пары у края, $. Подобрано по 14 дням сделок на 591 рынке, живых и закрывшихся."""
-    mid = (q["bid"] + q["ask"]) / 2
-    return (.04 + .004 * min(mid, 100 - mid) ** 2) * math.sqrt(trades) * 4.5 / m["zone"]
-
-
 def worth(m, q, risk, cost, edge=False):
     """Выплата за вычетом ожидаемых потерь, $ в сутки: cost -- во что обходится одно исполнение в середине, у краёв своя оценка."""
     if not cost:
         return q["pay"]
     r = risk.of(m)
-    return -1.0 if r is None else q["pay"] - (toll(m, q, r) if edge else cost * r)
+    return -1.0 if r is None else q["pay"] - (toll(q, r) if edge else cost * r)
 
 
 def choose(marks, want, active, n, cash, value, mode=MIDDLE):
@@ -451,7 +469,7 @@ class Grid:
 
     def quote(self, k, m, book):
         if self.a.edge:
-            return quote_edge(m, book)
+            return quote_edge(m, book, self.a.part, self.risk.of(m) or 1.0, self.pairs.get(k))
         return quote(m, book, self.a.deep, self.a.guard * (SLACK if k in self.pairs else 1))
 
     def recall(self, x, own=None):
@@ -629,6 +647,7 @@ def main():
     ap.add_argument("--paper", type=float, default=0, help="банк в $ для прогона на бумаге")
     ap.add_argument("--hours", type=float, default=1)
     ap.add_argument("--edge", action="store_true", help="рынки, где середина ближе 10¢ к нулю или к сотне; --deep и --guard для них не нужны")
+    ap.add_argument("--part", type=float, default=.5, help="у краёв: расстояние от середины до заявок в долях зоны выплат; 0 -- где выплата минус цена исполнений больше всего")
     ap.add_argument("--pairs", type=int, default=20)
     ap.add_argument("--deep", type=float, default=0, help="на сколько центов глубже лучших чужих цен вставать")
     ap.add_argument("--guard", type=float, default=0, help="сколько чужих контрактов должно стоять перед нами с каждой стороны")
@@ -653,7 +672,7 @@ def main():
             mode = EDGE if a.edge else MIDDLE
             marks = load_marks(net, time.time(), mode["calm"])
             books = lp.load_books(net, pool, list(marks))
-            want = {k: quote_edge(m, books.get(k)) if a.edge else quote(m, books.get(k), a.deep, a.guard) for k, m in marks.items()}
+            want = {k: quote_edge(m, books.get(k), a.part, risk.of(m) or 1.0) if a.edge else quote(m, books.get(k), a.deep, a.guard) for k, m in marks.items()}
             if a.cost:
                 best = sorted((k for k, q in want.items() if q), key=lambda k: -want[k]["pay"])[:120]
                 for i in range(0, len(best), 60):
