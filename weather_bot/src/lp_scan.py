@@ -118,7 +118,7 @@ def load_books(net, pool, tokens):
     res = {}
     for ans in pool.map(lambda q: net.ask(f"{CLOB}/books", body=[{"token_id": t} for t in q]), parts):
         for b in ans if isinstance(ans, list) else []:
-            side = [sorted(((100 * float(x["price"]), float(x["size"])) for x in b[k]), reverse=k == "bids") for k in ("bids", "asks")]
+            side = [sorted(((round(100 * float(x["price"]), 2), float(x["size"])) for x in b[k]), reverse=k == "bids") for k in ("bids", "asks")]
             res[b["asset_id"]] = side
     return res
 
