@@ -117,6 +117,7 @@ def load_markets(net, pool, now):
 
 
 TICK = {}                                       # {токен: шаг цены в центах}, как его в последний раз назвала биржа
+KIND = {}                                       # {токен: через какой контракт биржи торгуется}: v2 -- новый, neg и std -- старые
 
 
 def load_books(net, pool, tokens):
@@ -128,6 +129,7 @@ def load_books(net, pool, tokens):
             side = [sorted(((round(100 * float(x["price"]), 2), float(x["size"])) for x in b[k]), reverse=k == "bids") for k in ("bids", "asks")]
             res[b["asset_id"]] = side
             TICK[b["asset_id"]] = 100 * float(b.get("tick_size") or .01)
+            KIND[b["asset_id"]] = "v2" if b.get("version") == "v2" else "neg" if b.get("neg_risk") else "std"
     return res
 
 
