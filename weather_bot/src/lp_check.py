@@ -314,7 +314,15 @@ def connect():
 
 
 def quit_now(*_):
+    """Первый сигнал останавливает проверку, повторные не должны сорвать снятие заявок."""
+    on_signal(signal.SIG_IGN)
     raise SystemExit("stopped")
+
+
+def on_signal(action):
+    for s in (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGHUP", signal.SIGTERM)):
+        if signal.getsignal(s) != signal.SIG_IGN:         # под nohup обрыв связи остаётся без последствий
+            signal.signal(s, action)
 
 
 def main():
@@ -360,8 +368,7 @@ def main():
         check.balance = ex.balance()
         print(f"{check.day} {clock()} UTC, on the account ${check.balance:.2f}, until {clock(check.end)} UTC", flush=True)
         base = soft(ex.earned, check.day, default={}) or {}
-        for s in (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGHUP", signal.SIGTERM)):
-            signal.signal(s, quit_now)
+        on_signal(quit_now)
         left = []
         try:
             money = check.place(marks, offers, keys, a.pairs)
@@ -371,6 +378,7 @@ def main():
                 if check.reuse is None and check.balance <= PROBE_MAX:
                     soft(check.probe, marks, books, fair)
         finally:
+            on_signal(signal.SIG_IGN)
             left = check.finish()
             if left:
                 tell(f"Проверка выплат: не снялись заявки ({len(left)}), снимите их на сайте")
