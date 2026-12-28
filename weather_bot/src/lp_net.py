@@ -10,7 +10,7 @@ lp_net.py — сеть маленьких пар ради выплат за ли
 
 Режим --edge берёт рынки, где середина ближе 10¢ к нулю или к сотне. Там биржа засчитывает меньшую из двух сторон, поэтому обе
 заявки стоят на одном расстоянии от середины: одна покупает за доли цента, другая -- за 90-99¢, глубже чужих. Исполняют такие
-пары редко, а продать купленное обычно удаётся на шаг дороже.
+пары редко, а продать купленное обычно удаётся на шаг дороже. Темы, где всё решает одна новость (HOT), берутся только с --hot.
 
 Запуск из папки weather_bot; на счёте -- с polymarket-client в PYTHONPATH, ключ берётся из ~/.weather_bot_env:
     python -m src.lp_net                                                    показать пары, ничего не ставить
@@ -40,6 +40,9 @@ MIN_RATE, FAR = 3, 24                           # ставка рынка в $ �
 MIDDLE = dict(calm=500, pay=.5, event=2, ban=6 * 3600)
 EDGE = dict(calm=1e9, pay=.1, event=3, ban=3600)
 SKIP = "temperature", "-say-"                   # погода и «что скажет такой-то»: там цена прыгает за секунды
+# Темы, где одна новость решает всё: у краёв такое исполнение может забрать почти все $19 (7 касаний из 203 стоили больше $5, на остальных рынках 1 из 636)
+HOT = tuple("war- -war strike military invade capture missile ceasefire russia ukrain israel iran lebanon gaza hamas houthi venezuela cuba taiwan "
+            "-ai- model gemini gpt claude grok openai math die- death resign out-as arrest impeach law".split())
 LOW, HIGH = 10, 90                              # центы: ближе к краям биржа засчитывает только пару, для них режим --edge
 KEEP, WORTH, KEPT = 1.25, .7, .8                # запас стоящей паре; доля лучшей выплаты и лучшего итога, при которых заявки не двигаем
 LIFE, EXIT = 3600, 300                          # секунд: срок заявки, продажа лимитной заявкой
@@ -64,7 +67,7 @@ def load_marks(net, now, calm=MIDDLE["calm"], skip=SKIP):
         for x in j.get("data") or []:
             rate = sum(float(r.get("rate_per_day") or 0) for r in x.get("rewards_config") or [])
             end = datetime.fromisoformat((x.get("end_date") or "2100-01-01").replace(" ", "T")[:10] + "T00:00:00+00:00").timestamp()
-            if rate >= MIN_RATE and len(x.get("tokens") or []) == 2 and not any(w in x["event_slug"] for w in skip) and end - now > FAR * 3600 \
+            if rate >= MIN_RATE and len(x.get("tokens") or []) == 2 and not any(w in f"-{x['event_slug']}-" for w in skip) and end - now > FAR * 3600 \
                     and float(x.get("volume_24hr") or 0) <= calm and 0 < float(x["rewards_min_size"]) <= 20 and float(x["rewards_max_spread"]) > 0:
                 yes, no = (str(t["token_id"]) for t in x["tokens"])
                 res[yes] = dict(yes=yes, no=no, cond=x["condition_id"], event=x["event_slug"], name=f"{x['event_slug'][:40]} {x.get('group_item_title') or ''}".strip(),
@@ -394,7 +397,7 @@ class Paper:
 class Grid:
     def __init__(self, net, pool, ex, a, raw, tell, risk):
         self.net, self.pool, self.ex, self.a, self.raw, self.tell, self.risk = net, pool, ex, a, raw, tell, risk
-        self.mode = EDGE if a.edge else MIDDLE
+        self.mode, self.skip = (EDGE, SKIP if a.hot else SKIP + HOT) if a.edge else (MIDDLE, SKIP)
         self.start, self.marks, self.pairs, self.pos, self.ids, self.legs, self.ban, self.mid = time.time(), {}, {}, [], set(), {}, {}, {}
         self.loaded = self.scanned = self.shown = 0.0
         self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
@@ -521,7 +524,7 @@ class Grid:
 
     def step(self, now, dt):
         if now - self.loaded > CONF:
-            self.marks, self.loaded = load_marks(self.net, now, self.mode["calm"]) or self.marks, now
+            self.marks, self.loaded = load_marks(self.net, now, self.mode["calm"], self.skip) or self.marks, now
             if isinstance(self.ex, Paper):
                 self.ex.know(self.marks)
         own = self.ex.open()
@@ -648,6 +651,7 @@ def main():
     ap.add_argument("--hours", type=float, default=1)
     ap.add_argument("--edge", action="store_true", help="рынки, где середина ближе 10¢ к нулю или к сотне; --deep и --guard для них не нужны")
     ap.add_argument("--part", type=float, default=.5, help="у краёв: расстояние от середины до заявок в долях зоны выплат; 0 -- где выплата минус цена исполнений больше всего")
+    ap.add_argument("--hot", action="store_true", help="у краёв: брать и темы, где одна новость решает всё (война, ИИ, отставки, законы)")
     ap.add_argument("--pairs", type=int, default=20)
     ap.add_argument("--deep", type=float, default=0, help="на сколько центов глубже лучших чужих цен вставать")
     ap.add_argument("--guard", type=float, default=0, help="сколько чужих контрактов должно стоять перед нами с каждой стороны")
@@ -670,7 +674,7 @@ def main():
         risk = Risk(net, pool, os.path.join(a.out, "risk.json"))
         if not a.live and not a.paper:
             mode = EDGE if a.edge else MIDDLE
-            marks = load_marks(net, time.time(), mode["calm"])
+            marks = load_marks(net, time.time(), mode["calm"], SKIP + HOT if a.edge and not a.hot else SKIP)
             books = lp.load_books(net, pool, list(marks))
             want = {k: quote_edge(m, books.get(k), a.part, risk.of(m) or 1.0) if a.edge else quote(m, books.get(k), a.deep, a.guard) for k, m in marks.items()}
             if a.cost:
