@@ -12,10 +12,15 @@ lp_net.py — сеть маленьких пар ради выплат за ли
 заявки стоят на одном расстоянии от середины: одна покупает за доли цента, другая -- за 90-99¢, глубже чужих. Исполняют такие
 пары редко, а продать купленное обычно удаётся на шаг дороже. Темы, где всё решает одна новость (HOT), берутся только с --hot.
 
+Режим --cheap берёт рынки 10-90¢ и ставит одну заявку -- на покупку дешёвой стороны ниже середины. Биржа засчитывает её за треть
+пары, зато исполнение забирает $2-9, а не почти $20. С --care K исполнения считаются в K раз дороже, чем в среднем по истории.
+Вместе --edge --cheap: у краёв пары, в середине одиночные заявки, деньги одни и те же; --care тогда относится только к одиночным.
+
 Запуск из папки weather_bot; на счёте -- с polymarket-client в PYTHONPATH, ключ берётся из ~/.weather_bot_env:
     python -m src.lp_net                                                    показать пары, ничего не ставить
     python -m src.lp_net --paper 20 --hours 1                               на бумаге: банк $20, исполнения по настоящим сделкам
     python -m src.lp_net --edge --paper 20 --hours 8 --pairs 100 --wait 2   то же у краёв
+    python -m src.lp_net --edge --cheap --care 4 --paper 20 --pairs 100 --wait 4 --hours 8    и у краёв, и одиночные заявки
     python -m src.lp_net --live --hours 8 --pairs 10 --stop 4 --telegram    на счёте; убыток $4 останавливает
 """
 import argparse
@@ -47,6 +52,7 @@ LOW, HIGH = 10, 90                              # центы: ближе к кр
 KEEP, WORTH, KEPT = 1.25, .7, .8                # запас стоящей паре; доля лучшей выплаты и лучшего итога, при которых заявки не двигаем
 LIFE, EXIT = 3600, 300                          # секунд: срок заявки, продажа лимитной заявкой
 TICKET = 1                                      # центов: купленное не дороже не продаём, это билет за копейки, и пару ставим снова
+QUICK = .5                                      # часов ждём возврата цены у краёв в режиме --edge --cheap: занятые $19 мешают всем остальным заявкам
 SLACK = .6                                      # доля защиты, при которой уже стоящая пара остаётся
 WIDE = 6                                        # центов ниже середины: дешевле купленное по рынку не продаём
 PAST = 14                                       # суток: по сделкам за этот срок судим, насколько рынок спокойный
@@ -436,14 +442,22 @@ class Grid:
         self.net, self.pool, self.ex, self.a, self.raw, self.tell, self.risk = net, pool, ex, a, raw, tell, risk
         self.own = a.edge or a.cheap                     # расстояние до середины и цена исполнений считаются для каждого рынка
         self.mode, self.skip = (EDGE, SKIP if a.hot else SKIP + HOT) if self.own else (MIDDLE, SKIP)
-        law, care = toll_cheap if a.cheap else toll, a.care ** 2      # потери растут как корень из частоты сделок: частота в K² раз выше -- потери в K раз
-        self.price, self.care = (lambda q, r: law(q, r * care)) if self.own else None, care
+        self.price, self.care = self.law if self.own else None, a.care ** 2     # потери растут как корень из частоты сделок: частота в K² раз выше -- потери в K раз
         self.start, self.marks, self.pairs, self.pos, self.ids, self.legs, self.ban, self.mid = time.time(), {}, {}, [], set(), {}, {}, {}
         self.loaded = self.scanned = self.shown = 0.0
         self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
         self.by = defaultdict(lambda: [0.0, 0.0])        # то же по рынкам: выплаты по формуле, деньги за купленное и проданное
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
         self.date, self.past = day(), (0.0, 0.0, 0)      # для суточного итога: выплаты, итог исполнений и их число на начало суток
+
+    def rate(self, m, edge):
+        """Частота сделок с запасом --care; если работают оба режима, запас нужен только одиночным заявкам."""
+        return (self.risk.of(m) or 1.0) * (1 if edge and self.a.cheap else self.care)
+
+    def law(self, q, r):
+        """Во что обходятся исполнения за сутки, $."""
+        edge = q["near"] < LOW
+        return (toll if edge else toll_cheap)(q, r * (1 if edge and self.a.cheap else self.care))
 
     def log(self, **x):
         self.raw.write(json.dumps(dict(t=round(time.time()), **x), default=str) + "\n")
@@ -469,12 +483,14 @@ class Grid:
             self.tickets += 1
             return
         self.fills += 1
+        self.value += leg["cents"] * n / 100             # до ближайшей оценки в sell -- по цене покупки, иначе сработает --stop
         self.ban[p["k"]] = now + self.mode["ban"]
         x = next((x for x in self.pos if x["token"] == leg["token"]), None)
         if x:
             x["cost"], x["n"] = (x["cost"] * x["n"] + leg["cents"] * n) / (x["n"] + n), x["n"] + n
         else:
-            self.pos.append(dict(k=p["k"], m=p["m"], token=leg["token"], yes=leg["yes"], n=n, cost=leg["cents"], t=now, id=None, sell=None, got=0.0))
+            wait = QUICK if self.a.edge and self.a.cheap and p["bid"] and p["ask"] < 100 else self.a.wait
+            self.pos.append(dict(k=p["k"], m=p["m"], token=leg["token"], yes=leg["yes"], n=n, cost=leg["cents"], t=now, id=None, sell=None, got=0.0, wait=wait))
         side = "YES" if leg["yes"] else "NO"
         print(f"{clock()} FILLED {side} {n:g} at {leg['cents']:g}c {p['m']['name']}", flush=True)
         if self.a.live:
@@ -524,10 +540,9 @@ class Grid:
         return books
 
     def quote(self, k, m, book):
-        if self.a.cheap:
-            return quote_cheap(m, book, (self.risk.of(m) or 1.0) * self.care, self.pairs.get(k))
-        if self.a.edge:
-            return quote_edge(m, book, self.a.part, (self.risk.of(m) or 1.0) * self.care, self.pairs.get(k))
+        if self.own:                                     # рынок либо у края, либо в середине: сработает только одно из двух
+            q = quote_edge(m, book, self.a.part, self.rate(m, True), self.pairs.get(k)) if self.a.edge else None
+            return q or (quote_cheap(m, book, self.rate(m, False), self.pairs.get(k)) if self.a.cheap else None)
         return quote(m, book, self.a.deep, self.a.guard * (SLACK if k in self.pairs else 1))
 
     def recall(self, x, own=None):
@@ -552,7 +567,7 @@ class Grid:
             if x["n"] >= .01 and b and b[0] and b[1]:
                 low, high = (b[0][0][0], b[1][0][0]) if x["yes"] else (100 - b[1][0][0], 100 - b[0][0][0])
                 x["fair"] = (low + high) / 2
-                late, floor = hurry or now - x["t"] > max(EXIT, 3600 * self.a.wait) or x["n"] < 5, x["fair"] - WIDE
+                late, floor = hurry or now - x["t"] > max(EXIT, 3600 * x["wait"]) or x["n"] < 5, x["fair"] - WIDE
                 if self.own:
                     tick = lp.TICK.get(x["k"], 1.0)
                     high = min(100 - tick, math.ceil(x["cost"] / tick - 1e-6) * tick + tick)
@@ -728,7 +743,7 @@ def main():
     ap.add_argument("--paper", type=float, default=0, help="банк в $ для прогона на бумаге")
     ap.add_argument("--hours", type=float, default=1)
     ap.add_argument("--edge", action="store_true", help="рынки, где середина ближе 10¢ к нулю или к сотне; --deep и --guard для них не нужны")
-    ap.add_argument("--cheap", action="store_true", help="рынки 10-90¢: только одна заявка, на покупку дешёвой стороны; --deep и --guard не нужны")
+    ap.add_argument("--cheap", action="store_true", help="рынки 10-90¢: только одна заявка, на покупку дешёвой стороны; --deep и --guard не нужны; можно вместе с --edge")
     ap.add_argument("--part", type=float, default=.5, help="у краёв: расстояние от середины до заявок в долях зоны выплат; 0 -- где выплата минус цена исполнений больше всего")
     ap.add_argument("--hot", action="store_true", help="с --edge и --cheap: брать и темы, где одна новость решает всё (война, ИИ, отставки, законы)")
     ap.add_argument("--pairs", type=int, default=20)
