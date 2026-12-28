@@ -253,18 +253,50 @@ def choose(marks, want, active, n, cash, value, mode=MIDDLE):
 
 
 # ───────────────────────── биржа ─────────────────────────
+class Hold:
+    """Пока заявка отправляется, сигнал остановки ждёт: прерванная заявка осталась бы на бирже, а её номера мы бы не узнали."""
+    busy = asked = False
+
+    def __enter__(self):
+        Hold.busy = True
+
+    def __exit__(self, *_):
+        Hold.busy = False
+        if Hold.asked:
+            quit_now()
+
+    @staticmethod
+    def stop(*_):
+        if Hold.busy:
+            Hold.asked = True
+        else:
+            quit_now()
+
+
+def mark(token, side, price, size):
+    """По этим четырём полям узнаём свою заявку, номер которой биржа нам не вернула."""
+    return str(token), "SELL" if "SELL" in str(side).upper() else "BUY", round(float(price), 4), round(float(size), 2)
+
+
 class Live(Exchange):
     """Настоящий счёт."""
+    def __init__(self, client):
+        super().__init__(client)
+        self.lost, self.stray = set(), []                # отправили, а ответ не пришёл; какие из таких заявок всё-таки стоят
+
     def place(self, token, side, cents, size, until):
         try:
             r = self.c.place_limit_order(token_id=token, side=side, price=f"{cents / 100:.4f}".rstrip("0"), size=f"{size:g}", post_only=True, expiration=int(until))
             return (str(r.order_id), None) if r.ok else (None, f"{r.code}: {r.message}")
         except Exception as e:
+            self.lost.add(mark(token, side, cents / 100, size))
             return None, f"{type(e).__name__}: {str(e)[:200]}"
 
     def open(self):
         """{номер: исполнено} по всем стоящим заявкам счёта."""
-        return {str(o.id): float(o.size_matched) for page in self.c.list_open_orders() for o in page.items}
+        orders = [o for page in self.c.list_open_orders() for o in page.items]
+        self.stray = [str(o.id) for o in orders if mark(o.asset_id, o.side, o.price, o.original_size) in self.lost]
+        return {str(o.id): float(o.size_matched) for o in orders}
 
     def cancel(self, ids):
         """Снимает заявки и возвращает те, что ещё стоят."""
@@ -302,6 +334,7 @@ class Paper:
     на LAG секунд позади часов, поэтому исполнение снятой заявки тоже находится -- через late()."""
     def __init__(self, net, pool, bank):
         self.net, self.pool, self.cash, self.have = net, pool, bank, defaultdict(float)
+        self.stray = ()                                  # на бумаге ответ биржи не теряется
         self.o, self.on, self.where, self.books, self.missed, self.fed = {}, {}, {}, {}, [], time.time()
 
     def balance(self):
@@ -448,6 +481,8 @@ class Grid:
         self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
         self.by = defaultdict(lambda: [0.0, 0.0])        # то же по рынкам: выплаты по формуле, деньги за купленное и проданное
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
+        self.seen = 0                                    # после какого исполнения проверили, на что ещё хватает денег
+        self.cond, self.real, self.before = {}, {}, {}   # рынок по имени; что начислила биржа по дням и рынкам, и что было начислено до запуска
         self.date, self.past = day(), (0.0, 0.0, 0)      # для суточного итога: выплаты, итог исполнений и их число на начало суток
 
     def rate(self, m, edge):
@@ -466,6 +501,7 @@ class Grid:
     def paid(self, m, usd):
         self.pay += usd
         self.by[m["name"]][0] += usd
+        self.cond[m["name"]] = m["cond"].lower()
 
     def spent(self, m, usd):
         self.flow += usd
@@ -515,13 +551,15 @@ class Grid:
         for token, yes, cents in ((m["yes"], True, q["bid"]), (m["no"], False, round(100 - q["ask"], 2))):
             if not cents:
                 continue
-            i, why = self.ex.place(token, "BUY", cents, m["size"], p["until"])
+            with Hold():
+                i, why = self.ex.place(token, "BUY", cents, m["size"], p["until"])
+                if i:
+                    self.ids.add(i)
             if not i:
                 self.log(event="refused", name=m["name"], cents=cents, why=why)
                 self.why = why
                 self.drop([p] if p["legs"] else [], now)
                 return False
-            self.ids.add(i)
             p["legs"].append(dict(id=i, token=token, yes=yes, cents=cents, got=0.0))
             self.legs[i] = p, p["legs"][-1]
         self.pairs[k] = p
@@ -578,16 +616,18 @@ class Grid:
                 if late and low >= floor - .01:
                     self.recall(x)
                     if x["n"] >= .01:
-                        n, usd = soft(self.ex.dump, x["token"], int(100 * x["n"]) / 100, floor, default=(0.0, 0.0))
-                        self.spent(x["m"], usd)
-                        x["n"] -= n
+                        with Hold():
+                            n, usd = soft(self.ex.dump, x["token"], int(100 * x["n"]) / 100, floor, default=(0.0, 0.0))
+                            self.spent(x["m"], usd)
+                            x["n"] -= n
                 elif not hurry and x["n"] >= 5 and (x["id"] is None or abs(x["sell"] - high) > .01 or now > x["until"] - 300):
                     self.recall(x)
                     if x["n"] >= 5:
                         size, x["until"] = int(100 * x["n"]) / 100, now + LIFE
-                        i, why = self.ex.place(x["token"], "SELL", round(high, 2), size, x["until"])
-                        x["id"], x["sell"], x["size"], x["got"] = i, round(high, 2), size, 0.0
-                        self.ids.add(i) if i else self.log(event="refused", name=x["m"]["name"], sell=high, why=why)
+                        with Hold():
+                            i, why = self.ex.place(x["token"], "SELL", round(high, 2), size, x["until"])
+                            x["id"], x["sell"], x["size"], x["got"] = i, round(high, 2), size, 0.0
+                            self.ids.add(i) if i else self.log(event="refused", name=x["m"]["name"], sell=high, why=why)
             if x["n"] < .01:
                 self.pos.remove(x)
                 print(f"{clock()} SOLD {'YES' if x['yes'] else 'NO'} bought at {x['cost']:g}c {x['m']['name']}; fills result so far ${self.flow + sum(z['n'] * z.get('fair', z['cost']) for z in self.pos) / 100:+.2f}", flush=True)
@@ -599,6 +639,10 @@ class Grid:
             if isinstance(self.ex, Paper):
                 self.ex.know(self.marks)
         own = self.ex.open()
+        lost = [i for i in self.ex.stray if i not in self.ids]
+        if lost:                                         # встала заявка, ответа о которой мы не дождались
+            self.ids.update(lost)
+            self.ex.cancel(lost)
         for p in list(self.pairs.values()):
             r = [self.state(leg["id"], own) for leg in p["legs"]]
             for leg, z in zip(p["legs"], r):
@@ -606,6 +650,11 @@ class Grid:
                     self.bought(p, leg, z[0], now)
             if any(leg["got"] for leg in p["legs"]) or not all(z and z[1] for z in r):
                 self.drop([p], now)
+        if self.fills > self.seen:                       # часть денег занята покупкой: заявки, на которые остатка не хватит, снимаем сами
+            cash = soft(self.ex.balance)
+            if cash is not None:
+                self.seen = self.fills
+                self.drop([p for p in self.pairs.values() if any(leg["cents"] * p["m"]["size"] / 100 > cash + .01 for leg in p["legs"])], now)
         full = now - self.scanned >= (SCAN if len(self.pairs) >= .7 * self.a.pairs else 60)
         known = {k: p["m"] for k, p in self.pairs.items()} | {x["k"]: x["m"] for x in self.pos}
         look = self.marks | known if full else known
@@ -665,9 +714,9 @@ class Grid:
         for d in {day(now), day(now - 600)}:
             e = soft(self.ex.earned, d)
             if e is not None:
-                self.earn[d] = sum(e.values())
+                self.earn[d], self.real[d] = sum(e.values()), e
                 if self.base is None:
-                    self.base = self.earn[d]
+                    self.base, self.before = self.earn[d], e
         ids = [leg["id"] for p in self.pairs.values() for leg in p["legs"]]
         n = soft(self.ex.scoring, ids, default=0) if ids else 0
         got = sum(self.earn.values()) - (self.base or 0)
@@ -724,7 +773,13 @@ class Grid:
             soft(self.sell, books, {}, now, True)
             time.sleep(5)
         own = soft(self.ex.open, default={})
-        return self.ex.cancel([i for i in own if i in self.ids])
+        return self.ex.cancel([i for i in own if i in self.ids or i in self.ex.stray])
+
+    def compare(self):
+        """Рынки с самыми большими выплатами: сколько обещала формула и сколько начислила биржа."""
+        real = lambda c: sum(e.get(c, 0) for e in self.real.values()) - self.before.get(c, 0)
+        rows = sorted(((pay, real(self.cond[name]), name) for name, (pay, _) in self.by.items() if pay >= .005), reverse=True)
+        return [f"  {name[:60]:60s} formula ${pay:.2f}, accrued ${got:.2f}" for pay, got, name in rows[:15]]
 
     def report(self, left, balance):
         self.line(time.time())
@@ -732,7 +787,7 @@ class Grid:
         t = [f"RESULT {hours:.1f} h, pairs on average {self.held / max(hours, .01):.1f}", f"accrued by the exchange ${got:.2f}, formula ${self.pay:.2f}; fills {self.fills}, result of fills ${res:+.2f}",
              f"on the account ${balance:.2f} -> ${soft(self.ex.balance, default=0.0):.2f} (rewards are paid after 00:00 UTC)", *(f"POSITION LEFT: {'YES' if x['yes'] else 'NO'} {x['n']:g} {x['m']['name']}" for x in self.pos),
              f"MY ORDERS LEFT: {len(left)}" + (f" -> REMOVE BY HAND: {left}" if left else "")]
-        print("\n".join(t), flush=True)
+        print("\n".join(t + (self.compare() if self.a.live else [])), flush=True)
         return (f"Сеть пар: {hours:.1f} ч, пар в среднем {self.held / max(hours, .01):.0f}. Начислено ${got:.2f} (по формуле ${self.pay:.2f}), исполнений {self.fills}, итог по ним ${res:+.2f}. "
                 + (f"Осталось купленное: {len(self.pos)}. " if self.pos else "") + (f"НЕ СНЯЛИСЬ {len(left)} заявок, снимите их на сайте" if left else "Все заявки сняты"))
 
@@ -789,7 +844,7 @@ def main():
         with open(os.path.join(a.out, f"net_{datetime.now(timezone.utc):%Y-%m-%d_%H%M%S}{'' if a.live else '_paper'}.jsonl"), "w", encoding="utf-8") as raw:
             grid = Grid(net, pool, ex, a, raw, tell, risk)
             print(f"{day()} {clock()} UTC, on the account ${balance:.2f}, until {clock(grid.start + a.hours * 3600)} UTC, up to {a.pairs} pairs, loss limit ${a.stop:g}", flush=True)
-            on_signal(quit_now)
+            on_signal(Hold.stop)
             left = []
             try:
                 tell(f"Сеть пар запущена: до {a.pairs} пар, на счёте ${balance:.2f}, сниму всё в {clock(grid.start + a.hours * 3600)} UTC")
