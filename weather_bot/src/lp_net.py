@@ -67,6 +67,7 @@ BACK, BARE = 3, 5                               # у краёв за дорог�
 PAST = 14                                       # суток: по сделкам за этот срок судим, насколько рынок спокойный
 SURE = 300                                      # секунд: столько должен держаться убыток, чтобы сработал --stop: сразу после исполнения стакан бывает пустым, и середина врёт
 PAUSE = 600                                     # секунд: не трогаем рынок, заявку на котором биржа не приняла
+AWAY, AGAIN = 120, 30                           # секунд: сколько ждём чужих, ушедших из-под нашей пары, чтобы сразу вернуть её; возвращаем рынок не чаще
 # Контракты биржи по видам рынков (lp.KIND): каждому счёт отдельно разрешает забирать доллары и отдавать купленное
 CONTRACTS = dict(v2="0xe3333700ca9d93003f00f0f71f8515005f6c00aa", neg="0xe2222d279d744050d28e00520010520000310f59", std="0xe111180000d2663c0091e4f400237545b87b996b")
 TAPE, LAG = 60, 60                              # бумага, секунд: как часто берём сделки; на сколько счёт позади часов (сделки видны с опозданием до 35 с)
@@ -509,6 +510,7 @@ class Grid:
         self.by = defaultdict(lambda: [0.0, 0.0])        # то же по рынкам: выплаты по формуле, деньги за купленное и проданное
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
         self.barred = set()                              # виды рынков, где у счёта нет разрешений
+        self.away, self.again = {}, {}                   # рынок: когда сняли пару, оставшуюся без чужих впереди; когда последний раз вернули
         self.bad = 0                                     # с какого времени убыток больше --stop; новых заявок в это время не ставим
         self.done = False                                # проверка --check не прошла: новых заявок больше не ставим, только продаём купленное
         self.seen = 0                                    # после какого исполнения проверили, на что ещё хватает денег
@@ -726,17 +728,34 @@ class Grid:
                 self.put(k, want[k], time.time())
 
     def watch(self):
-        """Между шагами: снимает пары, перед которыми чужих почти не осталось."""
+        """Между шагами: снимает пары, перед которыми чужих почти не осталось, а вернулись чужие -- сразу ставит снова."""
         now = time.time()
         own = {k: p for k, p in self.pairs.items() if now - p["t"] > 5}
-        if own:
-            books = lp.load_books(self.net, self.pool, list(own))
+        self.away = {k: t for k, t in self.away.items() if now - t < AWAY and k in self.marks and k not in self.pairs}
+        if own or self.away:
+            books = lp.load_books(self.net, self.pool, list(own) + list(self.away))
             self.ex.see(books, now)
             books = self.clean(books, self.legs)
             bare = [p for k, p in own.items() if k in books and front(books[k], p["bid"], p["ask"]) < max(1, self.a.guard * SLACK)]
             for p in bare:
                 self.log(event="bare", name=p["m"]["name"], bid=p["bid"], ask=p["ask"])
             self.drop(bare, time.time())
+            self.back(books, now)
+            self.away.update({p["k"]: now for p in bare})
+
+    def back(self, books, now):
+        """Возвращает пары, снятые в watch, если чужие снова стоят, а середина с последнего просмотра не ушла."""
+        busy, cash = {x["k"] for x in self.pos}, None
+        for k in list(self.away):
+            m, q = self.marks[k], self.quote(k, self.marks[k], books.get(k)) if k in books else None
+            if not q or self.bad or self.done or k in busy or now < max(self.ban.get(k, 0), self.again.get(k, 0) + AGAIN) or len(self.pairs) >= self.a.pairs \
+                    or sum(p["m"]["event"] == m["event"] for p in self.pairs.values()) >= self.mode["event"] or front(books[k], q["bid"], q["ask"]) < max(1, self.a.guard) \
+                    or abs(q.get("mid", (q["bid"] + q["ask"]) / 2) - self.mid.get(k, -99)) >= 1.5 or worth(m, q, self.risk, self.a.cost, self.price) < self.mode["pay"]:
+                continue
+            cash = soft(self.ex.balance, default=0.0) if cash is None else cash
+            if q["need"] <= cash and self.put(k, q, time.time()):
+                self.again[k] = now
+                self.away.pop(k)
 
     def line(self, now):
         """Строка в журнал и начисление по данным биржи."""
