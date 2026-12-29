@@ -760,7 +760,7 @@ class Grid:
         for k, p in self.pairs.items():
             if p.get("stuck"):
                 continue
-            q, pay = want[k], pay_at(p["m"], books.get(k) or ([], []), p["bid"], p["ask"])
+            q, pay = want[k], pay_at(p["m"], books[k], p["bid"], p["ask"]) if k in books else 0.0      # биржа не отдала стакан: выплату не считаем
             off = p["m"]["zone"] / 10 if self.own else .01         # на сколько центов можно стоять ближе к середине, чем нужно
             self.paid(p["m"], pay * dt / 86400)
             self.held += dt / 3600
