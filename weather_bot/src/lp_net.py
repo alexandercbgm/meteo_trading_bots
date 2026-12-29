@@ -520,6 +520,7 @@ class Grid:
         self.loaded = self.scanned = self.shown = 0.0
         self.list = None                                 # новый список рынков, который сейчас загружается
         self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
+        self.due = {}                                    # начислено с тех пор, как список подтвердил рынок: {токен Yes: [рынок, $]}
         self.by = defaultdict(lambda: [0.0, 0.0])        # то же по рынкам: выплаты по формуле, деньги за купленное и проданное
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
         self.barred = set()                              # виды рынков, где у счёта нет разрешений
@@ -548,6 +549,16 @@ class Grid:
         self.pay += usd
         self.by[m["name"]][0] += usd
         self.cond[m["name"]] = m["cond"].lower()
+        self.due.setdefault(m["yes"], [m["name"], 0.0])[1] += usd
+
+    def settle(self):
+        """Пришёл новый список. Рынок в нём есть -- начисленное наше; нет -- вычитаем всё, что насчитали с прошлого подтверждения."""
+        for k, (name, usd) in list(self.due.items()):
+            if k not in self.marks:
+                self.pay -= usd
+                self.by[name][0] -= usd
+            if not self.marks.get(k, {}).get("doubt"):
+                self.due.pop(k)
 
     def spent(self, m, usd):
         self.flow += usd
@@ -693,14 +704,15 @@ class Grid:
         self.value = sum(x["n"] * x.get("fair", x["cost"]) for x in self.pos) / 100
 
     def load(self, now, mine):
-        """Новый список рынков. Пока его листаешь, биржа теряет часть рынков: у сотен ставка одинаковая, и порядок между страницами
+        """Новый список рынков. doubt -- в списке рынка нет, но отдельный ответ, который отстаёт на минуту, говорит, что платят:
+        начисленное ждёт следующего списка. Пока его листаешь, биржа теряет часть рынков: у сотен ставка одинаковая, и порядок между страницами
         плывёт. Поэтому о рынках mine, где стоят наши пары и лежит купленное, спрашиваем отдельно, иначе сняли бы хорошую пару."""
         res = load_marks(self.net, now, self.mode["calm"], self.skip, self.a.rate)
         for k, m in mine.items() if res and self.own else ():
             if k not in res and m["end"] - now > FAR * 3600:
                 r = rate_now(self.net, m)
                 if r is None or r >= self.a.rate:
-                    res[k] = {**m, "rate": m["rate"] if r is None else r}
+                    res[k] = {**m, "rate": m["rate"] if r is None else r, "doubt": r is None or not m.get("doubt")}
         return res
 
     def renew(self, now):
@@ -709,11 +721,14 @@ class Grid:
         if self.list is None and now - self.loaded > CONF:
             self.list, self.loaded = self.pool.submit(self.load, now, {x["k"]: x["m"] for x in [*self.pairs.values(), *self.pos]}), now
         if self.list and (self.list.done() or not self.marks):
-            self.marks, self.list = soft(self.list.result) or self.marks, None
+            new, self.list = soft(self.list.result), None
+            self.marks = new or self.marks
+            if new:
+                self.settle()
             if isinstance(self.ex, Paper):
                 self.ex.know(self.marks)
             for x in [*self.pairs.values(), *self.pos]:
-                x["m"] = {**self.marks.get(x["k"], x["m"]), "size": x["m"]["size"]}
+                x["m"] = {**(self.marks.get(x["k"]) or {**x["m"], "rate": 0}), "size": x["m"]["size"]}
 
     def step(self, now, dt):
         self.renew(now)
