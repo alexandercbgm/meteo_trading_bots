@@ -513,6 +513,7 @@ class Grid:
         self.by = defaultdict(lambda: [0.0, 0.0])        # то же по рынкам: выплаты по формуле, деньги за купленное и проданное
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
         self.barred = set()                              # виды рынков, где у счёта нет разрешений
+        self.begun = False                               # писали ли уже строку с парами
         self.away, self.again = {}, {}                   # рынок: когда сняли пару, оставшуюся без чужих впереди; когда последний раз вернули
         self.bad = 0                                     # с какого времени убыток больше --stop; новых заявок в это время не ставим
         self.done = False                                # проверка --check не прошла: новых заявок больше не ставим, только продаём купленное
@@ -826,9 +827,9 @@ class Grid:
             soft(self.step, now, now - last)
             last = now
             soft(self.daily, now)
-            if now - self.shown >= SHOW:
+            if now - self.shown >= SHOW or self.pairs and not self.begun:    # первые пары -- сразу строкой: видно, что бот работает
                 self.line(now)
-                self.shown = now
+                self.shown, self.begun = now, self.begun or bool(self.pairs)
             self.bad = (self.bad or now) if self.flow + self.value < -self.a.stop else 0
             over = self.bad and now - self.bad >= SURE
             if check and now - self.start >= check * (2 if self.pos else 1):    # купленное ещё не продано: его цена пока догадка, ждём
