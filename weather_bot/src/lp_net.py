@@ -825,14 +825,23 @@ class Grid:
         ids = [leg["id"] for p in self.pairs.values() for leg in p["legs"]]
         n = soft(self.ex.scoring, ids, default=0) if ids else 0
         got = sum(self.earn.values()) - (self.base or 0)
-        held = defaultdict(float)
-        for x in self.pos:
-            held[x["m"]["name"]] += x["n"] * x.get("fair", x["cost"]) / 100
-        top = sorted(([k, round(p, 3), round(f + held[k], 3)] for k, (p, f) in self.by.items()), key=lambda r: -r[1] - r[2])
+        top = sorted(([k, round(p, 3), round(r, 3)] for k, p, r in self.markets()), key=lambda r: -r[1] - r[2])
         self.log(event="line", top=top[:5], low=top[5:][-5:], pairs=len(self.pairs), counted=n, earned=got, formula=self.pay, fills=self.fills, flow=self.flow, value=self.value, held=self.held, errors=dict(self.net.err))
         print(f"{clock()} pairs {len(self.pairs)}, orders counted {n} of {len(ids)}, accrued ${got:.2f}, formula ${self.pay:.2f}, fills {self.fills}{f' and {self.tickets} tickets' if self.tickets else ''}, result of fills ${self.flow + self.value:+.2f}, holding ${self.value:.0f}"
               + (f", refused: {self.why[:90]}" if self.why else ""), flush=True)
         self.why = ""
+
+    def markets(self):
+        """Итог по рынкам: [название, выплаты по формуле, результат исполнений вместе с непроданным]."""
+        held = defaultdict(float)
+        for x in self.pos:
+            held[x["m"]["name"]] += x["n"] * x.get("fair", x["cost"]) / 100
+        return [[k, p, f + held[k]] for k, (p, f) in self.by.items()]
+
+    def terms(self):
+        """Прибыль с начала прогона: вся, без самого доходного рынка и с выплатами вдвое меньше формулы. Способ годится, если в плюсе все три."""
+        res = self.flow + self.value
+        return self.pay + res, self.pay + res - max([p + r for _, p, r in self.markets()] + [0]), self.pay / 2 + res
 
     def daily(self, now):
         """После полуночи UTC: итог суток в Telegram; на бумаге выплата приходит на счёт, как на бирже."""
@@ -845,6 +854,8 @@ class Grid:
         text = f"{self.date}: выплаты по формуле ${pay:.2f}, исполнений {n}, итог по ним ${res:+.2f}, вместе ${pay + res:+.2f}. Пар {len(self.pairs)}, купленного на ${self.value:.0f}"
         if self.a.live and self.date in self.earn:
             text += f". Биржа начислила ${self.earn[self.date]:.2f}"
+        if self.a.paper:
+            text += ". С начала прогона ${:+.2f}, без лучшего рынка ${:+.2f}, с половиной выплат ${:+.2f}".format(*self.terms())
         self.log(event="day", date=self.date, pay=pay, result=res, fills=n)
         self.date, self.past = day(now), new
         self.tell(text)
@@ -925,11 +936,16 @@ class Grid:
         self.line(time.time())
         got, hours, res = sum(self.earn.values()) - (self.base or 0), (time.time() - self.start) / 3600, self.flow + self.value
         t = [f"RESULT {hours:.1f} h, pairs on average {self.held / max(hours, .01):.1f}", f"accrued by the exchange ${got:.2f}, formula ${self.pay:.2f}; fills {self.fills}, result of fills ${res:+.2f}",
-             f"on the account ${balance:.2f} -> ${soft(self.ex.balance, default=0.0):.2f} (rewards are paid after 00:00 UTC)", *(f"POSITION LEFT, SELL IT ON THE SITE: {'YES' if x['yes'] else 'NO'} {x['n']:g} bought at {x['cost']:g}c {x['m']['name']}" for x in self.pos),
+             f"on the account ${balance:.2f} -> ${soft(self.ex.balance, default=0.0):.2f} (rewards are paid after 00:00 UTC)", *(f"POSITION LEFT{'' if self.a.paper else ', SELL IT ON THE SITE'}: {'YES' if x['yes'] else 'NO'} {x['n']:g} bought at {x['cost']:g}c {x['m']['name']}" for x in self.pos),
              f"MY ORDERS LEFT: {len(left)}" + (f" -> REMOVE BY HAND: {left}" if left else "")]
+        terms, fit, paid, left_over = self.terms(), "", f"Начислено ${got:.2f} (по формуле ${self.pay:.2f})", "Осталось купленное, продайте его на сайте"
+        if self.a.paper:
+            t.append("TERMS: total ${:+.2f}, without the best market ${:+.2f}, with half of the rewards ${:+.2f}: ".format(*terms) + ("ALL THREE" if min(terms) > 0 else "NO"))
+            paid, left_over = f"Выплаты по формуле ${self.pay:.2f}", "Не продано"
+            fit = "Вместе ${:+.2f}, без лучшего рынка ${:+.2f}, с половиной выплат ${:+.2f}: ".format(*terms) + ("все три условия выполнены. " if min(terms) > 0 else "условия не выполнены. ")
         print("\n".join(t + (self.compare() if self.a.live else [])), flush=True)
-        return (f"Сеть пар: {hours:.1f} ч, пар в среднем {self.held / max(hours, .01):.0f}. Начислено ${got:.2f} (по формуле ${self.pay:.2f}), исполнений {self.fills}, итог по ним ${res:+.2f}. "
-                + "".join(f"Осталось купленное, продайте его на сайте: {'Yes' if x['yes'] else 'No'} {x['n']:g} шт. по {x['cost']:g}¢, {x['m']['name']}. " for x in self.pos) + (f"НЕ СНЯЛИСЬ {len(left)} заявок, снимите их на сайте" if left else "Все заявки сняты"))
+        return (f"Сеть пар: {hours:.1f} ч, пар в среднем {self.held / max(hours, .01):.0f}. {paid}, исполнений {self.fills}, итог по ним ${res:+.2f}. " + fit
+                + "".join(f"{left_over}: {'Yes' if x['yes'] else 'No'} {x['n']:g} шт. по {x['cost']:g}¢, {x['m']['name']}. " for x in self.pos) + (f"НЕ СНЯЛИСЬ {len(left)} заявок, снимите их на сайте" if left else "Все заявки сняты"))
 
 
 def main():
