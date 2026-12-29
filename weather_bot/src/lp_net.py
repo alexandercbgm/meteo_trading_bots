@@ -11,7 +11,7 @@ lp_net.py — сеть маленьких пар ради выплат за ли
 Режим --edge берёт рынки, где середина ближе 10¢ к нулю или к сотне. Там биржа засчитывает меньшую из двух сторон, поэтому обе
 заявки стоят на одном расстоянии от середины: одна покупает за доли цента, другая -- за 90-99¢, глубже чужих. Исполняют такие
 пары редко, а продать купленное обычно удаётся на шаг дороже. Темы, где всё решает одна новость (HOT), берутся только с --hot.
-Маленькому счёту нужен --care 4: одно исполнение дорогой стороны запирает почти $20, и пока купленное не продано, выплат нет.
+Маленькому счёту нужен --care 3: одно исполнение дорогой стороны запирает почти $20, и пока купленное не продано, выплат нет.
 
 Режим --cheap берёт рынки 10-90¢ и ставит одну заявку -- на покупку дешёвой стороны ниже середины. Биржа засчитывает её за треть
 пары, зато исполнение забирает $2-9, а не почти $20. С --care K исполнения считаются в K раз дороже, чем в среднем по истории.
@@ -52,6 +52,8 @@ HOT = tuple("war- -war strike military invade capture missile ceasefire russia u
             "-ai- model gemini gpt claude grok openai math die- death resign out-as arrest impeach law".split())
 LOW, HIGH = 10, 90                              # центы: ближе к краям биржа засчитывает только пару, для них режим --edge
 KEEP, WORTH, KEPT = 1.25, .7, .8                # запас стоящей паре; доля лучшей выплаты и лучшего итога, при которых заявки не двигаем
+# Пока рынку меньше стольких часов, исполнения у краёв обходятся во столько раз дороже формулы toll: на новом рынке цену ещё ищут (45 дней сделок, 1300 рынков)
+AGE = (2, 32), (6, 4), (24, 2), (168, .7), (1e9, .3)
 LIFE, EXIT = 3600, 300                          # секунд: срок заявки, продажа лимитной заявкой
 TICKET = 1                                      # центов: купленное не дороже не продаём, это билет за копейки, и пару ставим снова
 QUICK = .5                                      # часов ждём возврата цены у краёв в режиме --edge --cheap: занятые $19 мешают всем остальным заявкам
@@ -84,9 +86,10 @@ def load_marks(net, now, calm=MIDDLE["calm"], skip=SKIP, least=None):
             if rate >= least and len(x.get("tokens") or []) == 2 and not any(w in f"-{x['event_slug']}-" for w in skip) and end - now > FAR * 3600 \
                     and float(x.get("volume_24hr") or 0) <= calm and 0 < float(x["rewards_min_size"]) <= 20 and float(x["rewards_max_spread"]) > 0:
                 yes, no = (str(t["token_id"]) for t in x["tokens"])
+                born = datetime.fromisoformat((x.get("created_at") or "2020-01-01T00:00:00Z").replace("Z", "+00:00")).timestamp()
                 res[yes] = dict(yes=yes, no=no, cond=x["condition_id"], event=x["event_slug"], name=f"{x['event_slug'][:40]} {x.get('group_item_title') or ''}".strip(),
                                 rate=rate, size=float(x["rewards_min_size"]), zone=float(x["rewards_max_spread"]),
-                                born=datetime.fromisoformat((x.get("created_at") or "2020-01-01T00:00:00Z").replace("Z", "+00:00")).timestamp())
+                                born=born, age=next(k for h, k in AGE if now - born < 3600 * h))
         cur = j.get("next_cursor")
         if rate < least or not cur or cur == "LTE=":
             break
@@ -123,8 +126,8 @@ def quote(m, book, deep=0, guard=0):
 
 def toll(q, trades):
     """Во что обходятся за сутки исполнения пары у края, $: чем ближе к середине и чаще сделки, тем дороже. Подобрано по 14 дням
-    сделок на 591 рынке, живых и закрывшихся. Где за нами пусто, дороже: деньги надолго заперты в купленном."""
-    return .065 * math.sqrt(trades) * q["near"] / q["far"] * (BARE if q.get("bare") else 1)
+    сделок на 591 рынке, живых и закрывшихся. Где за нами пусто, дороже: деньги надолго заперты в купленном. На новых рынках тоже (AGE)."""
+    return .065 * math.sqrt(trades) * q["near"] / q["far"] * (BARE if q.get("bare") else 1) * q.get("age", 1)
 
 
 def quote_edge(m, book, part=.5, trades=1.0, old=None):
@@ -144,7 +147,7 @@ def quote_edge(m, book, part=.5, trades=1.0, old=None):
     def pair(bid, ask):
         pay = pay_at(m, book, bid, ask)
         behind = sum(n for p, n in book[1] if .01 < p - ask <= BACK) if mid < 50 else sum(n for p, n in book[0] if .01 < bid - p <= BACK)
-        return dict(bid=bid, ask=ask, pay=pay, need=m["size"] * max(bid, 100 - ask) / 100, near=near, far=max(ask - mid if mid < 50 else mid - bid, .1), bare=behind < m["size"]) if pay else None
+        return dict(bid=bid, ask=ask, pay=pay, need=m["size"] * max(bid, 100 - ask) / 100, near=near, far=max(ask - mid if mid < 50 else mid - bid, .1), bare=behind < m["size"], age=m.get("age", 1)) if pay else None
 
     def at(far):
         far = max(half, min(far, near - tick))
@@ -849,7 +852,7 @@ def main():
     ap.add_argument("--deep", type=float, default=0, help="на сколько центов глубже лучших чужих цен вставать")
     ap.add_argument("--guard", type=float, default=0, help="сколько чужих контрактов должно стоять перед нами с каждой стороны")
     ap.add_argument("--cost", type=float, default=2, help="во сколько $ обходится одно исполнение: выплата рынка должна быть больше ожидаемых исполнений; у краёв цена своя; 0 -- не учитывать")
-    ap.add_argument("--care", type=float, default=1, help="с --edge и --cheap: во сколько раз считать исполнения дороже, чем в среднем по истории: больше -- дальше от середины и только тихие рынки; для счёта в $20 у краёв 4")
+    ap.add_argument("--care", type=float, default=1, help="с --edge и --cheap: во сколько раз считать исполнения дороже, чем в среднем по истории: больше -- дальше от середины и только тихие рынки; для счёта в $20 у краёв 3")
     ap.add_argument("--wait", type=float, default=8, help="сколько часов ждать возврата цены, продавая купленное не дешевле, чем куплено; 0 -- продать через 5 минут")
     ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, который держится 5 минут: после него всё снимается, а купленное продаётся; если стакан пустой, ждём покупателя")
     ap.add_argument("--check", type=float, default=0, help="на счёте: через сколько часов сверить начисленное с формулой и остановиться, если его меньше половины или исполнения съели всё; пока купленное не продано, ждём до двух таких сроков; 0 -- не сверять")
