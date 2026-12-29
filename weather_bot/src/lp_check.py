@@ -166,12 +166,18 @@ class Exchange:
         return left
 
 
+SAID = {}                                        # текст ошибки: когда печатали
+
+
 def soft(f, *a, default=None):
-    """Справочный запрос: ошибка печатается, проверка идёт дальше."""
+    """Справочный запрос: ошибка печатается (одинаковая -- раз в 5 минут), проверка идёт дальше."""
     try:
         return f(*a)
     except Exception as e:
-        print(f"  {f.__name__}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        text = f"  {f.__name__}: {type(e).__name__}: {str(e)[:200]}"
+        if time.time() - SAID.get(text, 0) > 300:
+            SAID[text] = time.time()
+            print(text, flush=True)
         return default
 
 

@@ -68,6 +68,7 @@ PAST = 14                                       # суток: по сделка�
 SURE = 300                                      # секунд: столько должен держаться убыток, чтобы сработал --stop: сразу после исполнения стакан бывает пустым, и середина врёт
 BATCH = 50                                      # заявок в одной отмене: пачку больше 120 биржа отклоняет целиком, а в секунду отменяет до 80
 PAUSE = 600                                     # секунд: не трогаем рынок, заявку на котором биржа не приняла
+PAUSED, BREAK = "EXCHANGE PAUSED ", 60          # биржа перезапускается или на технических работах; через сколько секунд пробуем снова
 AWAY, AGAIN = 120, 30                           # секунд: сколько ждём чужих, ушедших из-под нашей пары, чтобы сразу вернуть её; возвращаем рынок не чаще
 # Контракты биржи по видам рынков (lp.KIND): каждому счёт отдельно разрешает забирать доллары и отдавать купленное
 CONTRACTS = dict(v2="0xe3333700ca9d93003f00f0f71f8515005f6c00aa", neg="0xe2222d279d744050d28e00520010520000310f59", std="0xe111180000d2663c0091e4f400237545b87b996b")
@@ -315,7 +316,7 @@ class Live(Exchange):
             return (str(r.order_id), None) if r.ok else (None, f"{r.code}: {r.message}")
         except Exception as e:
             self.lost.add(mark(token, side, cents / 100, size))
-            return None, f"{type(e).__name__}: {str(e)[:200]}"
+            return None, (PAUSED if getattr(e, "status", None) in (425, 503) else "") + f"{type(e).__name__}: {str(e)[:200]}"
 
     def barred(self):
         """Виды рынков, где счёту не хватает разрешения купить или продать: купленное там было бы не продать."""
@@ -330,9 +331,9 @@ class Live(Exchange):
         return {str(o.id): float(o.size_matched) for o in orders}
 
     def cancel(self, ids):
-        """Снимает заявки и возвращает те, что ещё стоят."""
+        """Снимает заявки и возвращает те, что ещё стоят: их бот снимет на следующем шаге."""
         left = list(ids)
-        for k in range(6):
+        for k in range(3):
             if not left:
                 break
             for i in range(0, len(left), BATCH):
@@ -517,6 +518,7 @@ class Grid:
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
         self.barred = set()                              # виды рынков, где у счёта нет разрешений
         self.begun = False                               # писали ли уже строку с парами
+        self.shut = 0.0                                  # до какого времени новых заявок не шлём: у биржи перерыв
         self.away, self.again = {}, {}                   # рынок: когда сняли пару, оставшуюся без чужих впереди; когда последний раз вернули
         self.bad = 0                                     # с какого времени убыток больше --stop; новых заявок в это время не ставим
         self.done = False                                # проверка --check не прошла: новых заявок больше не ставим, только продаём купленное
@@ -570,17 +572,27 @@ class Grid:
         if self.a.live:
             self.tell(f"Исполнили заявку: {side} {n:g} шт. по {leg['cents']:g}¢, {p['m']['name']}. Продаю")
 
+    def collect(self, i, now):
+        """Дозабирает исполнение снятой заявки."""
+        p, leg = self.legs[i]
+        r = soft(self.ex.matched, i)
+        if r and r[0] > leg["got"]:
+            self.bought(p, leg, r[0], now)
+
     def drop(self, pairs, now):
-        """Снимает пары и дозабирает исполнения, случившиеся до снятия."""
+        """Снимает пары и дозабирает исполнения, случившиеся до снятия. Не дала биржа снять (перезапуск, технические работы) -- пара
+        остаётся у нас с пометкой stuck: снимаем её на следующем шаге, иначе о её исполнении мы бы не узнали."""
         if not pairs:
             return
-        self.ex.cancel([leg["id"] for p in pairs for leg in p["legs"]])
+        left = self.ex.cancel([leg["id"] for p in pairs for leg in p["legs"]])
         for p in pairs:
-            self.pairs.pop(p["k"], None)
             for leg in p["legs"]:
-                r = soft(self.ex.matched, leg["id"])
-                if r and r[0] > leg["got"]:
-                    self.bought(p, leg, r[0], now)
+                self.collect(leg["id"], now)
+            p["stuck"] = any(leg["id"] in left for leg in p["legs"])
+            if p["stuck"]:
+                self.pairs[p["k"]] = p
+            else:
+                self.pairs.pop(p["k"], None)
 
     def put(self, k, q, now):
         """Ставит пару или одну заявку; если вторая не принята, снимает первую."""
@@ -595,7 +607,11 @@ class Grid:
                     self.ids.add(i)
             if not i:
                 self.log(event="refused", name=m["name"], cents=cents, why=why)
-                self.why, self.ban[k] = why, now + PAUSE
+                self.why = why
+                if why.startswith(PAUSED):
+                    self.shut = now + BREAK
+                else:
+                    self.ban[k] = now + PAUSE
                 self.drop([p] if p["legs"] else [], now)
                 return False
             p["legs"].append(dict(id=i, token=token, yes=yes, cents=cents, got=0.0))
@@ -625,13 +641,12 @@ class Grid:
         """Забирает исполненное по заявке на продажу; own=None -- сначала снять её."""
         if x["id"] is None:
             return
-        if own is None:
-            self.ex.cancel([x["id"]])
+        stuck = own is None and self.ex.cancel([x["id"]])
         r = self.state(x["id"], own or {})
         if r and r[0] > x["got"]:
             self.spent(x["m"], x["sell"] * (r[0] - x["got"]) / 100)
             x["n"], x["got"] = x["n"] - (r[0] - x["got"]), r[0]
-        if own is None or r and not r[1]:
+        if not stuck and (own is None or r and not r[1]):
             x["id"] = None
 
     def sell(self, books, own, now, hurry=False):
@@ -653,14 +668,14 @@ class Grid:
                     high = math.ceil(x["cost"] - .01)
                 if late and low >= floor - .01:
                     self.recall(x)
-                    if x["n"] >= .01:
+                    if x["n"] >= .01 and x["id"] is None:
                         with Hold():
                             n, usd = soft(self.ex.dump, x["token"], int(100 * x["n"]) / 100, floor, default=(0.0, 0.0))
                             self.spent(x["m"], usd)
                             x["n"] -= n
                 elif not hurry and x["n"] >= 5 and (x["id"] is None or abs(x["sell"] - high) > .01 or now > x["until"] - 300):
                     self.recall(x)
-                    if x["n"] >= 5:
+                    if x["n"] >= 5 and x["id"] is None:
                         size, x["until"] = int(100 * x["n"]) / 100, now + LIFE
                         with Hold():
                             i, why = self.ex.place(x["token"], "SELL", round(high, 2), size, x["until"])
@@ -686,17 +701,23 @@ class Grid:
     def step(self, now, dt):
         self.renew(now)
         own = self.ex.open()
-        lost = [i for i in self.ex.stray if i not in self.ids]
-        if lost:                                         # встала заявка, ответа о которой мы не дождались
+        kept = {leg["id"] for p in self.pairs.values() for leg in p["legs"]} | {x["id"] for x in self.pos}
+        lost = [i for i in self.ex.stray if i not in self.ids] + [i for i in own if i in self.ids and i not in kept]
+        if lost:                                         # встала заявка, ответа о которой мы не дождались, или снятая стоит снова
             self.ids.update(lost)
             self.ex.cancel(lost)
-        for p in list(self.pairs.values()):
+            for i in lost:
+                if i in self.legs:
+                    self.collect(i, now)
+        gone = []
+        for p in self.pairs.values():
             r = [self.state(leg["id"], own) for leg in p["legs"]]
             for leg, z in zip(p["legs"], r):
                 if z and z[0] > leg["got"]:
                     self.bought(p, leg, z[0], now)
-            if any(leg["got"] for leg in p["legs"]) or not all(z and z[1] for z in r):
-                self.drop([p], now)
+            if p.get("stuck") or any(leg["got"] for leg in p["legs"]) or not all(z and z[1] for z in r):
+                gone.append(p)
+        self.drop(gone, now)
         if self.fills > self.seen:                       # часть денег занята покупкой: заявки, на которые остатка не хватит, снимаем сами
             cash = soft(self.ex.balance)
             if cash is not None:
@@ -720,6 +741,8 @@ class Grid:
                 self.paid(x["m"], pay_at(x["m"], books[x["k"]], *((None, x["sell"]) if x["yes"] else (100 - x["sell"], None))) * dt / 86400)
         move = []
         for k, p in self.pairs.items():
+            if p.get("stuck"):
+                continue
             q, pay = want[k], pay_at(p["m"], books.get(k) or ([], []), p["bid"], p["ask"])
             off = p["m"]["zone"] / 10 if self.own else .01         # на сколько центов можно стоять ближе к середине, чем нужно
             self.paid(p["m"], pay * dt / 86400)
@@ -740,7 +763,7 @@ class Grid:
         self.drop(move, now)
         busy = {x["k"] for x in self.pos}
         for k in keys:
-            if not self.bad and not self.done and k not in self.pairs and k not in busy and want[k]["need"] <= cash and now > self.ban.get(k, 0):
+            if not self.bad and not self.done and k not in self.pairs and k not in busy and want[k]["need"] <= cash and now > self.ban.get(k, 0) and time.time() > self.shut:
                 self.put(k, want[k], time.time())
 
     def watch(self):
@@ -769,7 +792,7 @@ class Grid:
         busy, cash = {x["k"] for x in self.pos}, None
         for k in list(self.away):
             m, q = self.marks[k], self.quote(k, self.marks[k], books.get(k)) if k in books else None
-            if not q or self.bad or self.done or k in busy or now < max(self.ban.get(k, 0), self.again.get(k, 0) + AGAIN) or len(self.pairs) >= self.a.pairs \
+            if not q or self.bad or self.done or k in busy or now < max(self.ban.get(k, 0), self.again.get(k, 0) + AGAIN, self.shut) or len(self.pairs) >= self.a.pairs \
                     or sum(p["m"]["event"] == m["event"] for p in self.pairs.values()) >= self.mode["event"] or front(books[k], q["bid"], q["ask"]) < max(1, self.a.guard) \
                     or abs(q.get("mid", (q["bid"] + q["ask"]) / 2) - self.mid.get(k, -99)) >= 1.5 or worth(m, q, self.risk, self.a.cost, self.price) < self.mode["pay"]:
                 continue
@@ -868,8 +891,16 @@ class Grid:
             if soft(self.close):
                 break
             time.sleep(5)
-        own = soft(self.ex.open, default={})
-        return self.ex.cancel([i for i in own if i in self.ids or i in self.ex.stray])
+        own = soft(self.ex.open)
+        if own is None:                                  # биржа не отвечает: считаем, что стоит всё, чего снять не удалось
+            own = [leg["id"] for p in self.pairs.values() for leg in p["legs"]] + [x["id"] for x in self.pos if x["id"]]
+        left = [i for i in own if i in self.ids or i in self.ex.stray]
+        for k in range(4):
+            time.sleep(10 if k else 0)
+            left = self.ex.cancel(left)
+            if not left:
+                break
+        return left
 
     def compare(self):
         """Рынки с самыми большими выплатами: сколько обещала формула и сколько начислила биржа."""
