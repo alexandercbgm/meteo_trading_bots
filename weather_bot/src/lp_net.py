@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 from . import lp_scan as lp
 from .lp_check import Exchange, clock, connect, on_signal, quit_now, soft
 
-STEP, SCAN, CONF, SHOW = 30, 300, 600, 300      # секунд: опрос своих рынков, перевыбор пар, обновление списка рынков, строка в журнал
+STEP, SCAN, CONF, SHOW = 30, 300, 120, 300      # секунд: опрос своих рынков, перевыбор пар, обновление списка рынков, строка в журнал
 FAST = 3                                        # секунд: как часто смотрим, стоят ли чужие перед нашими парами
 MIN_RATE, FAR = 3, 24                           # ставка рынка в $ в сутки не меньше; часов до его конца не меньше
 # calm: оборот рынка за сутки не больше, $; pay: наша выплата не меньше, $ в сутки; event: рынков одного события; ban: пауза рынка после исполнения, с
@@ -89,7 +89,9 @@ def load_marks(net, now, calm=MIDDLE["calm"], skip=SKIP, least=None):
     skip в названии."""
     res, cur, least = {}, None, MIN_RATE if least is None else least
     for _ in range(12):
-        j = net.ask(f"{lp.CLOB}/rewards/markets/multi", dict(order_by="rate_per_day", position="DESC", page_size=500, **({"next_cursor": cur} if cur else {}))) or {}
+        j = net.ask(f"{lp.CLOB}/rewards/markets/multi", dict(order_by="rate_per_day", position="DESC", page_size=500, **({"next_cursor": cur} if cur else {})))
+        if not j:
+            return {}                                    # страница не пришла: по неполному списку сняли бы хорошие пары
         rate = 0
         for x in j.get("data") or []:
             rate = sum(float(r.get("rate_per_day") or 0) for r in x.get("rewards_config") or [])
@@ -509,6 +511,7 @@ class Grid:
         self.price, self.care = self.law if self.own else None, a.care ** 2     # потери растут как корень из частоты сделок: частота в K² раз выше -- потери в K раз
         self.start, self.marks, self.pairs, self.pos, self.ids, self.legs, self.ban, self.mid = time.time(), {}, {}, [], set(), {}, {}, {}
         self.loaded = self.scanned = self.shown = 0.0
+        self.list = None                                 # новый список рынков, который сейчас загружается
         self.flow = self.value = self.pay = self.held = 0.0      # деньги за купленное и проданное, цена позиций, выплаты по формуле, пара-часы
         self.by = defaultdict(lambda: [0.0, 0.0])        # то же по рынкам: выплаты по формуле, деньги за купленное и проданное
         self.fills, self.tickets, self.earn, self.base, self.why = 0, 0, {}, None, ""
@@ -668,11 +671,20 @@ class Grid:
                 print(f"{clock()} SOLD {'YES' if x['yes'] else 'NO'} bought at {x['cost']:g}c {x['m']['name']}; fills result so far ${self.flow + sum(z['n'] * z.get('fair', z['cost']) for z in self.pos) / 100:+.2f}", flush=True)
         self.value = sum(x["n"] * x.get("fair", x["cost"]) for x in self.pos) / 100
 
-    def step(self, now, dt):
-        if now - self.loaded > CONF:
-            self.marks, self.loaded = load_marks(self.net, now, self.mode["calm"], self.skip, self.a.rate) or self.marks, now
+    def renew(self, now):
+        """Список рынков обновляется в стороне, пока пары под присмотром: биржа пересчитывает ставки каждые 5 минут, и рынок со ставкой
+        $40 через 5 минут может получать $3 или выйти из программы. Стоящим парам и купленному меняем ставку тоже."""
+        if self.list is None and now - self.loaded > CONF:
+            self.list, self.loaded = self.pool.submit(load_marks, self.net, now, self.mode["calm"], self.skip, self.a.rate), now
+        if self.list and (self.list.done() or not self.marks):
+            self.marks, self.list = soft(self.list.result) or self.marks, None
             if isinstance(self.ex, Paper):
                 self.ex.know(self.marks)
+            for x in [*self.pairs.values(), *self.pos]:
+                x["m"] = {**self.marks.get(x["k"], x["m"]), "size": x["m"]["size"]}
+
+    def step(self, now, dt):
+        self.renew(now)
         own = self.ex.open()
         lost = [i for i in self.ex.stray if i not in self.ids]
         if lost:                                         # встала заявка, ответа о которой мы не дождались
