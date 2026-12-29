@@ -731,9 +731,14 @@ class Grid:
                 self.put(k, want[k], time.time())
 
     def watch(self):
-        """Между шагами: снимает пары, перед которыми чужих почти не осталось, а вернулись чужие -- сразу ставит снова."""
+        """Между шагами: снимает пары, перед которыми чужих почти не осталось, а вернулись чужие -- сразу ставит снова.
+        True -- нашу заявку исполнили или сняли: пора делать шаг, денег на остальные пары могло не остаться."""
         now = time.time()
         own = {k: p for k, p in self.pairs.items() if now - p["t"] > 5}
+        if self.a.live and own:
+            got = soft(self.ex.open)
+            if got is not None and any(got.get(leg["id"], 1e9) > leg["got"] for p in own.values() for leg in p["legs"]):
+                return True
         self.away = {k: t for k, t in self.away.items() if now - t < AWAY and k in self.marks and k not in self.pairs}
         if own or self.away:
             books = lp.load_books(self.net, self.pool, list(own) + list(self.away))
@@ -839,8 +844,10 @@ class Grid:
             told = over or self.done
             while time.time() < now + STEP - FAST:
                 time.sleep(FAST)
-                soft(self.watch)
-            time.sleep(max(0, STEP - (time.time() - now)))
+                if soft(self.watch):
+                    break
+            else:
+                time.sleep(max(0, STEP - (time.time() - now)))
 
     def finish(self):
         """Снимает всё своё, продаёт купленное, возвращает оставшиеся заявки."""
