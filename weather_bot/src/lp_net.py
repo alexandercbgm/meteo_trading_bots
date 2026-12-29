@@ -890,12 +890,18 @@ def main():
     ap.add_argument("--guard", type=float, default=0, help="сколько чужих контрактов должно стоять перед нами с каждой стороны")
     ap.add_argument("--cost", type=float, default=2, help="во сколько $ обходится одно исполнение: выплата рынка должна быть больше ожидаемых исполнений; у краёв цена своя; 0 -- не учитывать")
     ap.add_argument("--care", type=float, default=1, help="с --edge и --cheap: во сколько раз считать исполнения дороже, чем в среднем по истории: больше -- дальше от середины и только тихие рынки; для счёта в $20 у краёв 3")
+    ap.add_argument("--plain", action="store_true", help="с --edge и --cheap: без поправок на возраст рынка, его близкий конец и пустое место за дорогой заявкой")
     ap.add_argument("--wait", type=float, default=8, help="сколько часов ждать возврата цены, продавая купленное не дешевле, чем куплено; 0 -- продать через 5 минут")
     ap.add_argument("--stop", type=float, default=4, help="убыток по исполнениям в $, который держится 5 минут: после него всё снимается, а купленное продаётся; если стакан пустой, ждём покупателя")
     ap.add_argument("--check", type=float, default=0, help="на счёте: через сколько часов сверить начисленное с формулой и остановиться, если его меньше половины или исполнения съели всё; пока купленное не продано, ждём до двух таких сроков; 0 -- не сверять")
     ap.add_argument("--telegram", action="store_true")
     ap.add_argument("--out", default="data_mining/lp")
     a = ap.parse_args()
+    if a.plain:
+        global AGE, AGED, LEFT, LEFTC, BARE
+        AGE = AGED = ((1e9, 1),)
+        LEFT = LEFTC = ((1e9, 0),)
+        BARE = 1
     tell = lambda text: None
     if a.telegram:
         from .config import Config
