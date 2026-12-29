@@ -72,6 +72,7 @@ PAUSED, BREAK = "EXCHANGE PAUSED ", 60          # биржа перезапус�
 AWAY, AGAIN = 0, 30                             # секунд: сколько ждём чужих, ушедших из-под нашей пары, чтобы сразу вернуть её (0 -- не ждём, вернёт полный просмотр); возвращаем рынок не чаще
 # Контракты биржи по видам рынков (lp.KIND): каждому счёт отдельно разрешает забирать доллары и отдавать купленное
 CONTRACTS = dict(v2="0xe3333700ca9d93003f00f0f71f8515005f6c00aa", neg="0xe2222d279d744050d28e00520010520000310f59", std="0xe111180000d2663c0091e4f400237545b87b996b")
+FORGET = 6 * 3600                              # секунд: столько помним снятые заявки, потом забываем, чтобы не росла память
 TAPE, LAG = 60, 60                              # бумага, секунд: как часто берём сделки; на сколько счёт позади часов (сделки видны с опозданием до 35 с)
 
 
@@ -368,7 +369,7 @@ class Paper:
     на LAG секунд позади часов, поэтому исполнение снятой заявки тоже находится -- через late()."""
     def __init__(self, net, pool, bank):
         self.net, self.pool, self.cash, self.have = net, pool, bank, defaultdict(float)
-        self.stray = ()                                  # на бумаге ответ биржи не теряется
+        self.stray, self.n = (), 0                       # на бумаге ответ биржи не теряется; сколько заявок поставили
         self.o, self.on, self.where, self.books, self.missed, self.fed = {}, {}, {}, {}, [], time.time()
 
     def balance(self):
@@ -382,7 +383,8 @@ class Paper:
         m, yes = self.where[token]
         if cents * size / 100 > self.cash + 1e-6 if side == "BUY" else self.have[token] < size - 1e-6:
             return None, "not enough balance / allowance"
-        now, i = time.time(), f"p{len(self.o) + 1}"
+        self.n += 1
+        now, i = time.time(), f"p{self.n}"
         o = dict(token=token, side=side, cents=cents, size=size, got=0.0, live=True, until=until, m=m, t=now, end=None, done=now + 1, seen=[],
                  level=cents if yes else round(100 - cents, 2), low=(side == "BUY") == yes)      # low: стоим в стакане Yes на покупку
         o["ahead"] = self.level(self.books, o)
@@ -498,6 +500,7 @@ class Paper:
                 if tape[o["m"]["cond"]] is not None:     # иначе досчитаем в следующий раз
                     self.play(i, o, tape[o["m"]["cond"]], now - LAG)
             self.on = {i: o for i, o in self.on.items() if o["live"] or o["done"] < (o["end"] or 0) + 2}
+            self.o = {i: o for i, o in self.o.items() if i in self.on or o["done"] > now - FORGET}
         for i, o in self.on.items():
             if o["live"] and (now > o["until"] - 60 or o["side"] == "BUY" and o["cents"] * (o["size"] - o["got"]) / 100 > self.cash + 1e-6):
                 self.cancel([i])                         # биржа снимает заявку, на которую больше нет денег
@@ -706,6 +709,7 @@ class Grid:
             self.marks = new or self.marks
             if new:
                 self.settle()
+                self.legs = {i: x for i, x in self.legs.items() if x[0]["until"] > now - FORGET or self.pairs.get(x[0]["k"]) is x[0]}
             if isinstance(self.ex, Paper):
                 self.ex.know(self.marks)
             for x in [*self.pairs.values(), *self.pos]:
