@@ -55,6 +55,9 @@ KEEP, WORTH, KEPT = 1.25, .7, .8                # запас стоящей па
 # Пока рынку меньше стольких часов, исполнения у краёв обходятся во столько раз дороже формулы toll: на новом рынке цену ещё ищут (45 дней сделок, 1300 рынков)
 AGE = (2, 32), (6, 4), (24, 2), (168, .7), (1e9, .3)
 AGED = (2, 33), (6, 14), (12, 6), (24, 3), (168, 1.7), (1e9, .9)    # то же для одиночных заявок в середине цен, формула toll_cheap
+# И когда до конца рынка меньше стольких часов: исход проясняется, исполняют чаще. Из двух поправок берём большую
+LEFT = (24, 2.1), (48, 1.2), (72, 1), (240, .5), (1e9, 0)
+LEFTC = (24, 7.2), (48, 4), (120, 2.5), (240, 1.9), (720, 1.3), (1e9, 0)
 LIFE, EXIT = 3600, 300                          # секунд: срок заявки, продажа лимитной заявкой
 TICKET = 1                                      # центов: купленное не дороже не продаём, это билет за копейки, и пару ставим снова
 QUICK = .5                                      # часов ждём возврата цены у краёв в режиме --edge --cheap: занятые $19 мешают всем остальным заявкам
@@ -74,6 +77,11 @@ def day(t=None):
 
 
 # ───────────────────────── рынки и цены ─────────────────────────
+def harder(now, born, end, young, late):
+    """Во сколько раз исполнения дороже, чем по формуле: рынок новый или скоро закончится."""
+    return max(next(k for h, k in young if now - born < 3600 * h), next(k for h, k in late if end - now < 3600 * h))
+
+
 def load_marks(net, now, calm=MIDDLE["calm"], skip=SKIP, least=None):
     """{токен Yes: рынок}: рынки, где в зачёт идёт заявка от 20 контрактов; с оборотом до calm, со ставкой от least $ в сутки и без слов
     skip в названии."""
@@ -90,7 +98,7 @@ def load_marks(net, now, calm=MIDDLE["calm"], skip=SKIP, least=None):
                 born = datetime.fromisoformat((x.get("created_at") or "2020-01-01T00:00:00Z").replace("Z", "+00:00")).timestamp()
                 res[yes] = dict(yes=yes, no=no, cond=x["condition_id"], event=x["event_slug"], name=f"{x['event_slug'][:40]} {x.get('group_item_title') or ''}".strip(),
                                 rate=rate, size=float(x["rewards_min_size"]), zone=float(x["rewards_max_spread"]),
-                                born=born, **{n: next(k for h, k in T if now - born < 3600 * h) for n, T in (("age", AGE), ("aged", AGED))})
+                                born=born, end=end, age=harder(now, born, end, AGE, LEFT), aged=harder(now, born, end, AGED, LEFTC))
         cur = j.get("next_cursor")
         if rate < least or not cur or cur == "LTE=":
             break
@@ -127,7 +135,7 @@ def quote(m, book, deep=0, guard=0):
 
 def toll(q, trades):
     """Во что обходятся за сутки исполнения пары у края, $: чем ближе к середине и чаще сделки, тем дороже. Подобрано по 14 дням
-    сделок на 591 рынке, живых и закрывшихся. Где за нами пусто, дороже: деньги надолго заперты в купленном. На новых рынках тоже (AGE)."""
+    сделок на 591 рынке, живых и закрывшихся. Где за нами пусто, дороже: деньги надолго заперты в купленном. На новых рынках и перед концом тоже (AGE, LEFT)."""
     return .065 * math.sqrt(trades) * q["near"] / q["far"] * (BARE if q.get("bare") else 1) * q.get("age", 1)
 
 
@@ -172,7 +180,7 @@ def quote_edge(m, book, part=.5, trades=1.0, old=None):
 
 
 def toll_cheap(q, trades):
-    """То же для одной дешёвой заявки в середине диапазона: исполняют только одну сторону, ждать продажи можно 4 часа. На новых рынках дороже (AGED)."""
+    """То же для одной дешёвой заявки в середине диапазона: исполняют только одну сторону, ждать продажи можно 4 часа. На новых рынках и перед концом дороже (AGED, LEFTC)."""
     return .015 * math.sqrt(trades) * q["near"] / q["far"] * q.get("age", 1)
 
 
