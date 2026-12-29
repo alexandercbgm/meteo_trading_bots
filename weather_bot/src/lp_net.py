@@ -15,13 +15,13 @@ lp_net.py — сеть маленьких пар ради выплат за ли
 
 Режим --cheap берёт рынки 10-90¢ и ставит одну заявку -- на покупку дешёвой стороны ниже середины. Биржа засчитывает её за треть
 пары, зато исполнение забирает $2-9, а не почти $20. С --care K исполнения считаются в K раз дороже, чем в среднем по истории.
-Вместе --edge --cheap: у краёв пары, в середине одиночные заявки, деньги одни и те же; --care тогда относится только к одиночным.
+Вместе --edge --cheap: у краёв пары, в середине одиночные заявки, деньги одни и те же.
 
 Запуск из папки weather_bot; на счёте -- с polymarket-client в PYTHONPATH, ключ берётся из ~/.weather_bot_env:
     python -m src.lp_net                                                    показать пары, ничего не ставить
     python -m src.lp_net --paper 20 --hours 1                               на бумаге: банк $20, исполнения по настоящим сделкам
     python -m src.lp_net --edge --paper 20 --hours 8 --pairs 100 --wait 2   то же у краёв
-    python -m src.lp_net --edge --cheap --care 4 --paper 20 --pairs 100 --wait 4 --hours 8    и у краёв, и одиночные заявки
+    python -m src.lp_net --edge --cheap --care 3 --paper 20 --pairs 100 --wait 4 --hours 8    и у краёв, и одиночные заявки
     python -m src.lp_net --live --hours 8 --pairs 10 --stop 4 --telegram    на счёте; убыток $4 останавливает
     python -m src.lp_net --live --edge --part 0 --hours 19 --check 3        на счёте; через 3 часа сам сверит начисления и решит, работать ли дальше
 """
@@ -54,6 +54,7 @@ LOW, HIGH = 10, 90                              # центы: ближе к кр
 KEEP, WORTH, KEPT = 1.25, .7, .8                # запас стоящей паре; доля лучшей выплаты и лучшего итога, при которых заявки не двигаем
 # Пока рынку меньше стольких часов, исполнения у краёв обходятся во столько раз дороже формулы toll: на новом рынке цену ещё ищут (45 дней сделок, 1300 рынков)
 AGE = (2, 32), (6, 4), (24, 2), (168, .7), (1e9, .3)
+AGED = (2, 33), (6, 14), (12, 6), (24, 3), (168, 1.7), (1e9, .9)    # то же для одиночных заявок в середине цен, формула toll_cheap
 LIFE, EXIT = 3600, 300                          # секунд: срок заявки, продажа лимитной заявкой
 TICKET = 1                                      # центов: купленное не дороже не продаём, это билет за копейки, и пару ставим снова
 QUICK = .5                                      # часов ждём возврата цены у краёв в режиме --edge --cheap: занятые $19 мешают всем остальным заявкам
@@ -89,7 +90,7 @@ def load_marks(net, now, calm=MIDDLE["calm"], skip=SKIP, least=None):
                 born = datetime.fromisoformat((x.get("created_at") or "2020-01-01T00:00:00Z").replace("Z", "+00:00")).timestamp()
                 res[yes] = dict(yes=yes, no=no, cond=x["condition_id"], event=x["event_slug"], name=f"{x['event_slug'][:40]} {x.get('group_item_title') or ''}".strip(),
                                 rate=rate, size=float(x["rewards_min_size"]), zone=float(x["rewards_max_spread"]),
-                                born=born, age=next(k for h, k in AGE if now - born < 3600 * h))
+                                born=born, **{n: next(k for h, k in T if now - born < 3600 * h) for n, T in (("age", AGE), ("aged", AGED))})
         cur = j.get("next_cursor")
         if rate < least or not cur or cur == "LTE=":
             break
@@ -171,8 +172,8 @@ def quote_edge(m, book, part=.5, trades=1.0, old=None):
 
 
 def toll_cheap(q, trades):
-    """То же для одной дешёвой заявки в середине диапазона: исполняют только одну сторону, ждать продажи можно 4 часа."""
-    return .015 * math.sqrt(trades) * q["near"] / q["far"]
+    """То же для одной дешёвой заявки в середине диапазона: исполняют только одну сторону, ждать продажи можно 4 часа. На новых рынках дороже (AGED)."""
+    return .015 * math.sqrt(trades) * q["near"] / q["far"] * q.get("age", 1)
 
 
 def quote_cheap(m, book, trades=1.0, old=None):
@@ -192,7 +193,7 @@ def quote_cheap(m, book, trades=1.0, old=None):
     def order(x):
         bid, ask = (x, 100.0) if yes else (0.0, round(100 - x, 2))
         pay = pay_at(m, book, bid, ask)
-        return dict(bid=bid, ask=ask, pay=pay, need=m["size"] * x / 100, near=near, far=near - x, mid=mid) if pay else None
+        return dict(bid=bid, ask=ask, pay=pay, need=m["size"] * x / 100, near=near, far=near - x, mid=mid, age=m.get("aged", 1)) if pay else None
 
     net = lambda q: q["pay"] - toll_cheap(q, trades)
     lead = top if yes else 100 - low                     # лучшая чужая цена покупки дешёвой стороны
@@ -506,14 +507,13 @@ class Grid:
         self.cond, self.real, self.before = {}, {}, {}   # рынок по имени; что начислила биржа по дням и рынкам, и что было начислено до запуска
         self.date, self.past = day(), (0.0, 0.0, 0)      # для суточного итога: выплаты, итог исполнений и их число на начало суток
 
-    def rate(self, m, edge):
-        """Частота сделок с запасом --care; если работают оба режима, запас нужен только одиночным заявкам."""
-        return (self.risk.of(m) or 1.0) * (1 if edge and self.a.cheap else self.care)
+    def rate(self, m):
+        """Частота сделок с запасом --care."""
+        return (self.risk.of(m) or 1.0) * self.care
 
     def law(self, q, r):
         """Во что обходятся исполнения за сутки, $."""
-        edge = q["near"] < LOW
-        return (toll if edge else toll_cheap)(q, r * (1 if edge and self.a.cheap else self.care))
+        return (toll if q["near"] < LOW else toll_cheap)(q, r * self.care)
 
     def log(self, **x):
         self.raw.write(json.dumps(dict(t=round(time.time()), **x), default=str) + "\n")
@@ -600,8 +600,8 @@ class Grid:
 
     def quote(self, k, m, book):
         if self.own:                                     # рынок либо у края, либо в середине: сработает только одно из двух
-            q = quote_edge(m, book, self.a.part, self.rate(m, True), self.pairs.get(k)) if self.a.edge else None
-            return q or (quote_cheap(m, book, self.rate(m, False), self.pairs.get(k)) if self.a.cheap else None)
+            q = quote_edge(m, book, self.a.part, self.rate(m), self.pairs.get(k)) if self.a.edge else None
+            return q or (quote_cheap(m, book, self.rate(m), self.pairs.get(k)) if self.a.cheap else None)
         return quote(m, book, self.a.deep, self.a.guard * (SLACK if k in self.pairs else 1))
 
     def recall(self, x, own=None):
