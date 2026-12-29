@@ -110,12 +110,6 @@ def load_marks(net, now, calm=MIDDLE["calm"], skip=SKIP, least=None):
     return res
 
 
-def rate_now(net, m):
-    """Ставка одного рынка отдельным запросом, $ в сутки; None -- биржа не ответила."""
-    j = net.ask(f"{lp.CLOB}/rewards/markets/{m['cond']}", {})
-    return None if j is None else sum(float(r.get("rate_per_day") or 0) for x in j.get("data") or [] for r in x.get("rewards_config") or [])
-
-
 def pay_at(m, book, bid, ask):
     """Выплата $ в сутки паре на этих ценах; bid=0 или ask=100 -- заявка только с другой стороны."""
     mine, others, _ = lp.score(m, book, bid or None, ask if ask and ask < 100 else None)
@@ -552,13 +546,12 @@ class Grid:
         self.due.setdefault(m["yes"], [m["name"], 0.0])[1] += usd
 
     def settle(self):
-        """Пришёл новый список. Рынок в нём есть -- начисленное наше; нет -- вычитаем всё, что насчитали с прошлого подтверждения."""
-        for k, (name, usd) in list(self.due.items()):
+        """Пришёл новый список. Рынок в нём есть -- начисленное наше; нет -- он ушёл где-то между двумя списками, вычитаем половину."""
+        for k, (name, usd) in self.due.items():
             if k not in self.marks:
-                self.pay -= usd
-                self.by[name][0] -= usd
-            if not self.marks.get(k, {}).get("doubt"):
-                self.due.pop(k)
+                self.pay -= usd / 2
+                self.by[name][0] -= usd / 2
+        self.due = {}
 
     def spent(self, m, usd):
         self.flow += usd
@@ -703,23 +696,11 @@ class Grid:
                 print(f"{clock()} SOLD {'YES' if x['yes'] else 'NO'} bought at {x['cost']:g}c {x['m']['name']}; fills result so far ${self.flow + sum(z['n'] * z.get('fair', z['cost']) for z in self.pos) / 100:+.2f}", flush=True)
         self.value = sum(x["n"] * x.get("fair", x["cost"]) for x in self.pos) / 100
 
-    def load(self, now, mine):
-        """Новый список рынков. doubt -- в списке рынка нет, но отдельный ответ, который отстаёт на минуту, говорит, что платят:
-        начисленное ждёт следующего списка. Пока его листаешь, биржа теряет часть рынков: у сотен ставка одинаковая, и порядок между страницами
-        плывёт. Поэтому о рынках mine, где стоят наши пары и лежит купленное, спрашиваем отдельно, иначе сняли бы хорошую пару."""
-        res = load_marks(self.net, now, self.mode["calm"], self.skip, self.a.rate)
-        for k, m in mine.items() if res and self.own else ():
-            if k not in res and m["end"] - now > FAR * 3600:
-                r = rate_now(self.net, m)
-                if r is None or r >= self.a.rate:
-                    res[k] = {**m, "rate": m["rate"] if r is None else r, "doubt": r is None or not m.get("doubt")}
-        return res
-
     def renew(self, now):
         """Список рынков обновляется в стороне, пока пары под присмотром: биржа пересчитывает ставки каждые 5 минут, и рынок со ставкой
         $40 через 5 минут может получать $3 или выйти из программы. Стоящим парам и купленному меняем ставку тоже."""
         if self.list is None and now - self.loaded > CONF:
-            self.list, self.loaded = self.pool.submit(self.load, now, {x["k"]: x["m"] for x in [*self.pairs.values(), *self.pos]}), now
+            self.list, self.loaded = self.pool.submit(load_marks, self.net, now, self.mode["calm"], self.skip, self.a.rate), now
         if self.list and (self.list.done() or not self.marks):
             new, self.list = soft(self.list.result), None
             self.marks = new or self.marks
