@@ -65,8 +65,8 @@ class Exchange:
             return q({"data": [{"date": o.dt.datetime.fromtimestamp(e / 1000, o.dt.timezone.utc).strftime("%Y-%m-%d"), "delivery_price": p}
                                for (c, e), p in self.settle.items() if c == coin]})
         if "delivery-exercise-history" in url:
-            e = int(re.search(r"after=(\d+)", url)[1]) - 1
-            return d([{"ts": str(e), "details": [{"px": str(self.settle[coin, e])}]}]) if (coin, e) in self.settle else {"code": "0", "data": []}
+            past = [e for c, e in self.settle if c == coin and e < int(re.search(r"after=(\d+)", url)[1])]  # как OKX: последняя до этого времени
+            return d([{"ts": str(max(past)), "details": [{"px": str(self.settle[coin, max(past)])}]}] if past else [])
         name = lambda e, k, c: f"{coin}-{e}-{k}-{c}"
         if "index-tickers" in url:
             return d([{"idxPx": str(self.price[coin])}])
@@ -96,7 +96,7 @@ class Signals(unittest.TestCase):
                   mock.patch.object(o.time, "time", lambda: self.x.now / 1000), mock.patch.object(o.time, "sleep", self.pauses.append)):
             p.start()
             self.addCleanup(p.stop)
-        o.save("config.json", {"telegram_token": TOKEN, "telegram_chat_id": "1", "tz_hours": 7, "account_usd": 500, "risk_pct": 10})
+        o.save("config.json", {"telegram_token": TOKEN, "telegram_chat_id": "1", "tz_hours": 3, "account_usd": 500, "risk_pct": 10})
 
     def run_script(self, *args):
         out = io.StringIO()
@@ -115,7 +115,7 @@ class Signals(unittest.TestCase):
         self.assertEqual(t["k"], [42000, 50000, 58000])  # ожидаемое движение 8,3 %, крылья около 2 * 4136 $
         self.assertAlmostEqual(t["risk"], max(t["k"][2] - 50000, 50000 - t["k"][0]) - t["credit"] + t["fee"])
         self.assertFalse(self.x.sent[0]["disable_notification"])
-        for part in ("BTC: сигнал", "продать колл 50\u00a0000", "купить пут", "по 0,01 BTC", "ETH</b>: сигнала нет", "в 15:00"):
+        for part in ("BTC: сигнал", "продать колл 50\u00a0000", "купить пут", "по 0,01 BTC", "ETH</b>: сигнала нет", "в 11:00"):
             self.assertIn(part, text)
         self.x.now += 3_600_000
         self.run_script()
@@ -175,6 +175,15 @@ class Signals(unittest.TestCase):
         self.x.off = {"delivery-exercise-history"}
         self.run_script()
         self.assertEqual(self.state()["trades"][0]["settle"], 50000.0)
+
+    def test_previous_expiry_price_is_not_used(self):
+        self.run_script()
+        t = self.state()["trades"][0]
+        self.x.now += 7 * DAY
+        self.x.settle["BTC", t["exp"] - 7 * DAY] = 12345.0  # расчёт этой недели биржа ещё не выложила
+        self.run_script()
+        self.assertNotIn("result", self.state()["trades"][0])
+        self.assertIn("расчётной цены пока нет", self.x.sent[-1]["text"])
 
     def test_dvol_history_switched_off(self):
         self.x.dvol["BTC"] = 30.0
@@ -255,11 +264,11 @@ class Signals(unittest.TestCase):
         path = os.path.join(self.dir.name, "config.yaml")
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write('other:\r\n  token: "WRONG"\r\ntelegram:\r\n# заметка\r\n  token: "' + TOKEN + '"  # бот\r\n  chat_id: -100500\r\npaths:\r\n  chat_id: "7"\r\n')
-        self.assertNotIn("SECRET", self.run_script("setup", path, "7"))
+        self.assertNotIn("SECRET", self.run_script("setup", path, "3"))
         c = o.load("config.json")
-        self.assertEqual((c["telegram_token"], c["telegram_chat_id"], c["tz_hours"]), (TOKEN, "-100500", 7.0))
+        self.assertEqual((c["telegram_token"], c["telegram_chat_id"], c["tz_hours"]), (TOKEN, "-100500", 3.0))
         self.assertEqual(os.stat(os.path.join(self.dir.name, "config.json")).st_mode & 0o777, 0o600)
-        self.assertIn("NE TROGAYU", self.run_script("setup", path, "3"))
+        self.assertIn("NE TROGAYU", self.run_script("setup", path, "5"))
         os.remove(os.path.join(self.dir.name, "config.json"))
         with open(path, "w", encoding="utf-8") as f:
             f.write('telegram:\n  token: "YOUR_TELEGRAM_BOT_TOKEN"\n  chat_id: "1"\n')

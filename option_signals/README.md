@@ -38,19 +38,19 @@
 
 ```bash
 B=https://raw.githubusercontent.com/alexandercbgm/meteo_trading_bots/ВЕТКА_ИЛИ_КОММИТ/option_signals
-curl -fsSL $B/install.sh -o /tmp/option_install.sh && bash /tmp/option_install.sh $B 7
+curl -fsSL $B/install.sh -o /tmp/option_install.sh && bash /tmp/option_install.sh $B 3
 ```
 
-`7` - сдвиг вашего времени от UTC в часах. Повторный запуск обновляет скрипт, журнал и настройки остаются.
+`3` - сдвиг вашего времени от UTC в часах, здесь московское. Повторный запуск обновляет скрипт, журнал и настройки остаются.
 
 ## Команды
 
 ```bash
-systemctl start option-signals                                              # посчитать прямо сейчас, с записью в журнал
-runuser -u bot -- python3 /home/bot/option_signals/option_signals.py check  # посчитать без записи
-python3 /home/bot/option_signals/option_signals.py stats                    # все сделки и итог
-journalctl -u option-signals -n 20                                          # что было при последнем запуске
-systemctl disable --now option-signals.timer                                # выключить
+python3 /home/bot/option_signals/option_signals.py stats  # все сделки и итог
+python3 /home/bot/option_signals/option_signals.py check  # посчитать сейчас, без записи в журнал
+systemctl start option-signals                            # посчитать сейчас, записать и прислать
+journalctl -u option-signals -n 20                        # что было при последних запусках
+systemctl disable --now option-signals.timer              # выключить
 ```
 
 ## Файлы в `/home/bot/option_signals`
@@ -62,7 +62,7 @@ systemctl disable --now option-signals.timer                                # в
 
 ## Если торговать руками
 
-- Залог за проданные опционы OKX считает по каждой ноге отдельно, поэтому блокирует примерно втрое больше наибольшего убытка. Оценка есть в сообщении.
+- Залог за проданные опционы OKX считает по каждой ноге отдельно, поэтому блокирует обычно в 2-3 раза больше наибольшего убытка, бывало и впятеро. Оценка есть в сообщении.
 - Цены в сообщении взяты из стакана в момент расчёта и быстро устаревают.
 
 ## Тесты

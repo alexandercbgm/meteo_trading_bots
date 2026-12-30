@@ -514,6 +514,11 @@ def cmd_stats(cfg):
 def main(argv):
     if not argv or argv[0] not in ("setup", "check", "run", "stats"):
         raise SystemExit(__doc__)
+    owner = os.stat(HOME)
+    if os.geteuid() == 0 and owner.st_uid:  # запустили от root: файлы должны остаться у владельца папки, иначе служба их не откроет
+        os.setgroups([])
+        os.setgid(owner.st_gid)
+        os.setuid(owner.st_uid)
     if argv[0] == "setup":
         return cmd_setup(*argv[1:3])
     cfg, now = load("config.json"), int(time.time() * 1000)
