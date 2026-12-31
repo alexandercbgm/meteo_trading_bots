@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import compare_exchanges as cmp
 import option_signals as o
 
 DAY = o.DAY
@@ -252,6 +253,29 @@ class Signals(unittest.TestCase):
         with mock.patch.object(o, "get", lambda url, *a: {"code": "0", "data": [{}]} if "okx.com" in url else good(url, *a)):
             self.run_script()
         self.assertEqual(self.state()["trades"][0]["venue"], "Deribit")
+
+    def test_compare_reads_bybit(self):
+        """Ответ Bybit по образцу из документации. Расчёт в USDT и в USDC - разные опционы, смешивать их нельзя."""
+        rows = []
+        for e, k, c, b, a in self.x.legs("BTC"):
+            day = o.dt.datetime.fromtimestamp(e / 1000, o.dt.timezone.utc).strftime("%d%b%y").lstrip("0").upper()
+            for tail, wide in (("", 1.2), ("-USDT", 1)):
+                rows.append({"symbol": f"BTC-{day}-{k}-{c}{tail}", "bid1Price": f"{b * 50000 / wide}", "ask1Price": f"{a * 50000 * wide}" if a > 1e-5 else "0",
+                             "indexPrice": "50000", "underlyingPrice": "50000", "markIv": "0.6"})
+        good = self.x.get
+        out = io.StringIO()
+        with mock.patch.object(o, "get", lambda url, *a: {"retCode": 0, "result": {"list": rows}} if "bybit" in url and "BTC" in url
+                               else {"retCode": 10001, "result": {}} if "bybit" in url else good(url, *a)), \
+                mock.patch.object(cmp, "COINS", ("BTC", "ETH")), mock.patch.dict(o.FEES), mock.patch.object(o, "MAX_SPREAD", 9), contextlib.redirect_stdout(out):
+            cmp.main()
+        out.getvalue().encode("ascii")
+        line = {x[4:17].strip(): x for x in out.getvalue().splitlines() if x.startswith("BTC")}
+        self.assertEqual(list(line), ["Bybit USDC", "Bybit USDT", "OKX", "Deribit"])
+        self.assertEqual(line["Bybit USDT"][17:], line["OKX"][17:])
+        self.assertIn("42000/50000/58000", line["Bybit USDC"])
+        share = {k: float(re.search(r"spread +([\d.]+)%", v)[1]) for k, v in line.items()}
+        self.assertGreater(share["Bybit USDC"], 5 * share["Bybit USDT"])
+        self.assertIn("ETH Bybit         NET: api.bybit.com: kod 10001, dannyh net", out.getvalue())
 
     def test_check_changes_nothing(self):
         out = self.run_script("check", "--send")

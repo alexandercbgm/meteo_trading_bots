@@ -53,6 +53,8 @@ journalctl -u option-signals -n 20                        # что было пр
 systemctl disable --now option-signals.timer              # выключить
 ```
 
+Где та же «бабочка» обойдётся дешевле, на Bybit, OKX или Deribit, показывает `compare_exchanges.py`. Он только читает котировки, установка для него не нужна: достаточно положить рядом `option_signals.py`.
+
 ## Файлы в `/home/bot/option_signals`
 
 - `config.json`: токен, chat_id, `account_usd` (счёт на бумаге, 500), `risk_pct` (доля счёта на сделку, 10), `tz_hours`.
