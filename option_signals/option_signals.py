@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Сигналы по опционам BTC и ETH. Раз в день смотрит, дорогая ли волатильность, и если да,
+Сигналы по опционам BTC, ETH, SOL и XRP. Раз в день смотрит, дорогая ли волатильность, и если да,
 присылает в Телеграм комбинацию с ограниченным риском. Сделки ведёт только на бумаге:
 ключей биржи здесь нет, ордера не отправляются.
 
 Правило (то же, что проверялось на истории, см. README.md):
-  дорого = индекс волатильности DVOL на 00:00 UTC выше, чем в 75 % дней за прошлый год;
+  дорого = индекс волатильности DVOL на 00:00 UTC выше, чем в 75 % дней за прошлый год
+           (для SOL и XRP своего индекса нет, берётся индекс ETH);
   продать стрэддл у денег на 5-9 дней и купить крылья в двух ожидаемых движениях от него;
   держать до экспирации, на монету не больше одной сделки.
 
@@ -32,17 +33,26 @@ import urllib.request
 HOME = os.environ.get("OPTION_SIGNALS_HOME") or os.path.dirname(os.path.abspath(__file__))
 DERIBIT = "https://www.deribit.com/api/v2/public/"
 OKX = "https://www.okx.com/api/v5/"
+BYBIT = os.environ.get("BYBIT_API", "https://api.bybit.com") + "/v5/market/"
 TELEGRAM = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 
 DAY = 86_400_000  # мс
-COINS = ("BTC", "ETH")
+# Чей индекс волатильности смотрим -> по каким монетам сделки. BTC последним: его наименьшая сделка самая рискованная, а плюс на истории слабее
+GROUPS = {"ETH": ("ETH", "SOL", "XRP"), "BTC": ("BTC",)}
+# Биржи по порядку: следующая нужна, только если на предыдущей не вышло. SOL и XRP на других биржах либо нет, либо сделка велика
+VENUES = {"BTC": ("Bybit", "OKX", "Deribit"), "ETH": ("Bybit", "OKX", "Deribit"), "SOL": ("Bybit",), "XRP": ("Bybit",)}
+SIZE = {"BTC": 0.01, "ETH": 0.1, "SOL": 1, "XRP": 10}  # наименьшая сделка на Bybit, в монетах; журнал ведётся в таких долях
+TOTAL_RISK = 20  # % счёта, которыми рискуют все открытые сделки вместе, если в config.json не указано другое
 THRESHOLD, WINDOW = 0.75, 365  # доля дней года, дешевле которых было
 MIN_DAYS, TARGET_DAYS, MAX_DAYS = 5, 7, 9
 WINGS = 2.0  # крылья: сколько ожидаемых движений от центра
-MAX_SPREAD = 0.05  # спред съедает больше этой доли риска -> сделку пропускаем
+MAX_LEG = 0.02  # страйк не берём, если половина разницы между покупкой и продажей больше этой доли ширины крыла
+MAX_SPREAD = 0.05  # все четыре ноги вместе теряют на этом больше такой доли риска -> сделку пропускаем
 # Комиссии: за сделку (доля индекса, предел от цены опциона) и за экспирацию (то же)
-FEES = {"OKX": (0.0003, 0.07, 0.0002, 0.07), "Deribit": (0.0003, 0.125, 0.00015, 0.125)}
-SIZE = {"BTC": 0.01, "ETH": 0.1}  # контракт OKX, в монетах; журнал ведётся в таких контрактах
+FEES = {"Bybit": (0.0003, 0.07, 0.0002, 0.125), "OKX": (0.0003, 0.07, 0.0002, 0.07), "Deribit": (0.0003, 0.125, 0.00015, 0.125)}
+# Залог за проданный опцион: доля цены монеты у денег и наименьшая. У Bybit своя для каждой монеты, у остальных одна
+MARGIN = {"BTC": (0.10, 0.05), "ETH": (0.10, 0.05), "SOL": (0.15, 0.10), "XRP": (0.20, 0.13)}
+MARGIN_OTHER = (0.15, 0.10)
 PAUSE = 5  # с, растёт с каждой попыткой
 RETRY, ATTEMPTS = 1200, 4  # биржа на обслуживании: повторить весь расчёт через 20 минут, до 4 раз
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -88,6 +98,14 @@ def okx(path):
     return r["data"]
 
 
+def bybit(path):
+    r = get(BYBIT + path)
+    rows = (r.get("result") or {}).get("list")
+    if r.get("retCode") != 0 or not rows:
+        raise NoData(f"api.bybit.com: код {r.get('retCode')}, данных нет")
+    return rows
+
+
 def source(f):
     """Непонятный ответ биржи = данных нет, а не падение скрипта."""
     @functools.wraps(f)
@@ -102,18 +120,18 @@ def source(f):
 # ---------- волатильность ----------
 
 @source
-def volatility(coin, now, cache):
+def volatility(index, now, cache):
     """DVOL по дням {номер дня: значение на 00:00 UTC}. Биржа иногда отключает историю: тогда своя копия и текущий индекс."""
     today = now // DAY
     try:
-        r = deribit(f"get_volatility_index_data?currency={coin}&start_timestamp={(today - 400) * DAY}"
+        r = deribit(f"get_volatility_index_data?currency={index}&start_timestamp={(today - 400) * DAY}"
                     f"&end_timestamp={now}&resolution=1D")
         days = {x[0] // DAY: x[1] for x in r["data"]}
     except NoData:
-        days = {int(k): v for k, v in cache.get(coin, {}).items()}
+        days = {int(k): v for k, v in cache.get(index, {}).items()}
     if today not in days:
-        days[today] = deribit(f"get_index_price?index_name={coin.lower()}dvol_usdc")["index_price"]
-    cache[coin] = {str(d): days[d] for d in sorted(days)[-401:]}
+        days[today] = deribit(f"get_index_price?index_name={index.lower()}dvol_usdc")["index_price"]
+    cache[index] = {str(d): days[d] for d in sorted(days)[-401:]}
     return days
 
 
@@ -125,11 +143,33 @@ def rank(days, today):
     return sum(v < days[today] for v in past) / len(past)
 
 
-# ---------- котировки: {venue, index, size, exp: {срок в мс: {fwd, legs: {(страйк, C|P): нога}}}} ----------
+# ---------- котировки: {venue, coin, index, exp: {срок в мс: {fwd, legs: {(страйк, C|P): нога}}}} ----------
+# Цены ног везде в долях монеты, количество в стакане в долях SIZE.
 
 def num(x):
     x = float(x or 0)
     return x if x > 0 else None
+
+
+@source
+def bybit_chain(coin):
+    """Одним запросом все опционы монеты. BTC-8JAN27-48000-C-USDT; без последней части расчёт в USDC, это другие опционы."""
+    kinds = {}
+    for t in bybit(f"tickers?category=option&baseCoin={coin}"):
+        _, day, strike, kind, *money = t["symbol"].split("-")
+        index = num(t["indexPrice"])
+        if not index:
+            continue
+        exp = int(dt.datetime.strptime(day + " 08+0000", "%d%b%y %H%z").timestamp() * 1000)
+        bid, ask = num(t["bid1Price"]), num(t["ask1Price"])
+        ch = kinds.setdefault(money[0] if money else "USDC", {"venue": "Bybit", "coin": coin, "index": index, "exp": {}, "quoted": 0})
+        ch["quoted"] += bool(bid and ask)
+        ch["exp"].setdefault(exp, {"fwd": float(t["underlyingPrice"]), "legs": {}})["legs"][float(strike), kind] = {
+            "bid": bid and bid / index, "ask": ask and ask / index, "iv": num(t["markIv"]), "mark": float(t["markPrice"] or 0) / index,
+            "bid_n": float(t["bid1Size"] or 0) / SIZE[coin], "ask_n": float(t["ask1Size"] or 0) / SIZE[coin]}
+    if not kinds:
+        raise NoData("api.bybit.com: пустой список опционов")
+    return max(kinds.values(), key=lambda ch: ch["quoted"])
 
 
 @source
@@ -147,11 +187,11 @@ def okx_chain(coin):
             raise NoData("www.okx.com: изменился размер контракта")
         e = out.setdefault(int(i["expTime"]), {"fwd": float(v["fwdPx"]), "legs": {}})
         e["legs"][float(i["stk"]), i["optType"]] = {
-            "bid": num(t["bidPx"]), "ask": num(t["askPx"]), "iv": num(v["markVol"]),
+            "bid": num(t["bidPx"]), "ask": num(t["askPx"]), "iv": num(v["markVol"]), "mark": None,  # отдельным запросом, обойдёмся серединой
             "bid_n": float(t["bidSz"] or 0), "ask_n": float(t["askSz"] or 0)}
     if not out:
         raise NoData("www.okx.com: пустой список опционов")
-    return {"venue": "OKX", "index": index, "exp": out}
+    return {"venue": "OKX", "coin": coin, "index": index, "exp": out}
 
 
 @source
@@ -166,14 +206,22 @@ def deribit_chain(coin):
         least = i["min_trade_amount"]
         e = out.setdefault(i["expiration_timestamp"], {"fwd": b["underlying_price"], "legs": {}})
         e["legs"][i["strike"], i["option_type"][0].upper()] = {
-            "bid": num(b["bid_price"]), "ask": num(b["ask_price"]), "iv": num((b["mark_iv"] or 0) / 100),
+            "bid": num(b["bid_price"]), "ask": num(b["ask_price"]), "iv": num((b["mark_iv"] or 0) / 100), "mark": b["mark_price"],
             "bid_n": None, "ask_n": None}  # размера в этой сводке нет
     if not out:
         raise NoData("www.deribit.com: пустой список опционов")
-    return {"venue": "Deribit", "index": index, "exp": out, "least": least}
+    return {"venue": "Deribit", "coin": coin, "index": index, "exp": out, "least": least}
 
 
-CHAINS = {"OKX": okx_chain, "Deribit": deribit_chain}
+CHAINS = {"Bybit": bybit_chain, "OKX": okx_chain, "Deribit": deribit_chain}
+
+
+@source
+def bybit_settlement(tr):
+    for x in bybit(f"new-delivery-price?category=option&baseCoin={tr['coin']}"):
+        if int(x["deliveryTime"]) == tr["exp"]:
+            return float(x["deliveryPrice"])
+    raise NoData("api.bybit.com: экспирация ещё не рассчитана")
 
 
 @source
@@ -187,19 +235,20 @@ def okx_settlement(tr):
 @source
 def deribit_settlement(tr):
     day = dt.datetime.fromtimestamp(tr["exp"] / 1000, dt.timezone.utc).strftime("%Y-%m-%d")
-    for x in deribit(f"get_delivery_prices?index_name={tr['coin'].lower()}_usd&offset=0&count=100")["data"]:
+    index = tr["coin"].lower() + ("_usd" if tr["coin"] in ("BTC", "ETH") else "_usdc")
+    for x in deribit(f"get_delivery_prices?index_name={index}&offset=0&count=100")["data"]:
         if x["date"] == day:
             return float(x["delivery_price"])
     raise NoData("www.deribit.com: экспирация ещё не рассчитана")
 
 
 def settlement(tr):
-    """Расчётная цена экспирации: своя биржа, в запасе вторая (их цены расходятся на сотые доли процента)."""
-    first, second = (okx_settlement, deribit_settlement) if tr["venue"] == "OKX" else (deribit_settlement, okx_settlement)
+    """Расчётная цена экспирации: своя биржа, в запасе другая (их цены расходятся на сотые доли процента)."""
+    own = {"Bybit": bybit_settlement, "OKX": okx_settlement, "Deribit": deribit_settlement}[tr["venue"]]
     try:
-        return first(tr)
+        return own(tr)
     except NoData:
-        return second(tr)
+        return (deribit_settlement if own is not deribit_settlement else okx_settlement)(tr)
 
 
 # ---------- комбинация ----------
@@ -213,38 +262,45 @@ def butterfly(ch, now):
     today = now // DAY
     good = sorted(e for e in ch["exp"] if fits(e, today))
     if not good:
-        raise NoData("нет срока 5-9 дней")
+        later = next((d for d in range(1, 8) if any(fits(e, today + d) for e in ch["exp"])), None)
+        raise NoData("нет срока 5-9 дней" + (f", подходящий появится {WEEKDAYS[(today + later + 3) % 7]}" if later else ""))
     exp = min(good, key=lambda e: abs(e // DAY - today - TARGET_DAYS))
     fwd, legs, index = ch["exp"][exp]["fwd"], ch["exp"][exp]["legs"], ch["index"]
-
-    def quote(k, c, side):
-        return (legs.get((k, c)) or {}).get(side)
-
     strikes = sorted({k for k, _ in legs})
-    centre = [k for k in strikes if quote(k, "C", "bid") and quote(k, "P", "bid") and quote(k, "C", "iv")]
-    if not centre:
-        raise NoData("нет котировок у денег")
-    k0 = min(centre, key=lambda k: abs(k - fwd))
-    iv = (legs[k0, "C"]["iv"] + (legs[k0, "P"]["iv"] or legs[k0, "C"]["iv"])) / 2
+    known = [k for k in strikes if (legs.get((k, "C")) or {}).get("iv")]
+    if not known:
+        raise NoData("нет волатильности у денег")
+    atm = min(known, key=lambda k: abs(k - fwd))
+    iv = (legs[atm, "C"]["iv"] + ((legs.get((atm, "P")) or {}).get("iv") or legs[atm, "C"]["iv"])) / 2
     move = iv * math.sqrt((exp - now) / DAY / 365)  # ожидаемое движение до экспирации, доля цены
-    above = [k for k in strikes if k > k0 and quote(k, "C", "ask")]
-    below = [k for k in strikes if k < k0 and quote(k, "P", "ask")]
-    if not above or not below:
-        raise NoData("нет котировок для крыльев")
-    # Крылья на равном расстоянии: иначе редкая сетка страйков раздувает риск с одной стороны без прибавки к доходу
     width = WINGS * move * fwd
+
+    def normal(k, c):
+        """Есть цена продажи, и разница невелика. Нет цены покупки: считаем её нулевой, так бывает у дешёвых крыльев."""
+        q = legs.get((k, c))
+        return q and q["ask"] and (q["ask"] - (q["bid"] or 0)) / 2 * index <= MAX_LEG * width
+
+    centre = [k for k in strikes if all(normal(k, c) and legs[k, c]["bid"] for c in "CP")]
+    if not centre:
+        raise NoData("у денег нет нормальных котировок")
+    k0 = min(centre, key=lambda k: abs(k - fwd))
+    above = [k for k in strikes if k > k0 and normal(k, "C")]
+    below = [k for k in strikes if k < k0 and normal(k, "P")]
+    if not above or not below:
+        raise NoData("для крыльев нет нормальных котировок")
+    # Крылья на равном расстоянии: иначе редкая сетка страйков раздувает риск с одной стороны без прибавки к доходу
     dn, up = min(((a, b) for a in below for b in above),
                  key=lambda p: abs(max(k0 - p[0], p[1] - k0) - width) + abs(p[0] + p[1] - 2 * k0))
     if abs(k0 - fwd) > 0.6 * move * fwd or not all(0.65 < w / width < 1.4 for w in (up - k0, k0 - dn)):
-        raise NoData("страйки слишком редкие")
+        raise NoData("страйки с нормальными котировками слишком редкие")
 
     legs_out, credit, middle, fee = [], 0, 0, 0
     rate, cap = FEES[ch["venue"]][:2]
-    for sign, k, c in ((-1, k0, "C"), (-1, k0, "P"), (1, up, "C"), (1, dn, "P")):
+    for sign, k, c in ((1, up, "C"), (1, dn, "P"), (-1, k0, "C"), (-1, k0, "P")):
         q = legs[k, c]
         price = q["bid"] if sign < 0 else q["ask"]
         credit -= sign * price * index
-        middle -= sign * ((q["bid"] or 0) + (q["ask"] or q["bid"])) / 2 * index
+        middle -= sign * ((q["bid"] or 0) + q["ask"]) / 2 * index
         fee += min(rate, cap * price) * index
         legs_out.append({"side": sign, "strike": k, "type": c, "price": price,
                          "depth": q["bid_n"] if sign < 0 else q["ask_n"]})
@@ -254,10 +310,28 @@ def butterfly(ch, now):
     if (middle - credit) / risk > MAX_SPREAD:
         raise NoData(f"спред съедает {(middle - credit) / risk:.0%} риска")
     # Залог по правилам биржи берётся с каждой проданной ноги отдельно, купленные крылья его не уменьшают
-    deposit = sum(max(0.1, 0.15 - max(0, (x["strike"] - fwd) * (1 if x["type"] == "C" else -1)) / fwd) * index
+    most, least = MARGIN[ch["coin"]] if ch["venue"] == "Bybit" else MARGIN_OTHER
+    deposit = sum(max(least, most - max(0, (x["strike"] - index) * (1 if x["type"] == "C" else -1)) / index) * index
                   if x["side"] < 0 else x["price"] * index for x in legs_out)
-    return {"venue": ch["venue"], "exp": exp, "k": [dn, k0, up], "legs": legs_out, "index": index, "iv": iv,
-            "move": move, "least": ch.get("least"), "credit": credit, "fee": fee, "risk": risk, "deposit": deposit}
+    return {"venue": ch["venue"], "exp": exp, "k": [dn, k0, up], "legs": legs_out, "index": index, "iv": iv, "move": move,
+            "least": ch.get("least"), "credit": credit, "spread": middle - credit, "fee": fee, "risk": risk, "deposit": deposit}
+
+
+def assemble(coin, now):
+    """Бабочка на первой бирже, где она собирается: (сделка или None, что не вышло на биржах до неё, ответила ли хоть одна)."""
+    why, answered = {}, False
+    for venue in VENUES[coin]:
+        try:
+            ch = CHAINS[venue](coin)
+            answered = True
+            return butterfly(ch, now), reasons(why), True
+        except NoData as e:
+            why.setdefault(str(e), []).append(venue)
+    return None, reasons(why), answered
+
+
+def reasons(why):
+    return "; ".join(f"{', '.join(venues)}: {text}" for text, venues in why.items())
 
 
 def outcome(tr, price):
@@ -270,15 +344,15 @@ def outcome(tr, price):
 
 
 def mark(tr, ch):
-    """Сколько принесло бы закрытие сейчас по середине рынка, на 1 монету."""
+    """Сколько принесло бы закрытие сейчас по расчётной цене биржи или по середине рынка, на 1 монету."""
     if ch["venue"] != tr["venue"] or tr["exp"] not in ch["exp"]:
         return None
     legs, cost, (dn, k0, up) = ch["exp"][tr["exp"]]["legs"], 0, tr["k"]
     for sign, k, c in ((1, k0, "C"), (1, k0, "P"), (-1, up, "C"), (-1, dn, "P")):
         q = legs.get((k, c))
-        if not q or not (q["bid"] or q["ask"]):
+        if not q or not (q["mark"] or q["bid"] or q["ask"]):
             return None
-        cost += sign * ((q["bid"] or 0) + (q["ask"] or q["bid"])) / 2 * ch["index"]
+        cost += sign * (q["mark"] or ((q["bid"] or 0) + (q["ask"] or q["bid"])) / 2) * ch["index"]
     return tr["credit"] - tr["fee"] - cost
 
 
@@ -305,26 +379,33 @@ def day_name(ms, tz=0):
 
 
 def coins(x):
-    return f"{x:g}".replace(".", ",")
+    return f"{x:.6g}".replace(".", ",")
 
 
-def signal_text(coin, c, n, share, tz):
+def level(x):
+    """Цена монеты или страйк: у биткоина без копеек, у XRP видны десятитысячные."""
+    s = ru(x, 0 if x >= 1000 else 2 if x >= 10 else 4)
+    return s.rstrip("0").rstrip(",") if "," in s else s
+
+
+def signal_text(coin, c, n, share, tz, why):
     m, kind = SIZE[coin] * n, {"C": "колл", "P": "пут"}
     at = dt.datetime.fromtimestamp(c["exp"] / 1000, dt.timezone.utc) + dt.timedelta(hours=tz)
     lots = f"по {coins(m)} {coin}" + (f" ({n}\u00a0контр.)" if c["venue"] == "OKX" else "")
     out = [f"Продать «бабочку» до {day_name(c['exp'], tz)}, {c['venue']}, каждая нога {lots}:"]
-    out += [f"• {'продать' if x['side'] < 0 else 'купить'} {kind[x['type']]} {ru(x['strike'])} по {ru(x['price'], 4)} {coin}"
-            for x in c["legs"]]
+    for x in c["legs"]:  # крылья первыми: пока они не куплены, убыток ничем не ограничен
+        price = f"{coins(x['price'] * c['index'])} USDT" if c["venue"] == "Bybit" else f"{ru(x['price'], 4)} {coin}"
+        out.append(f"• {'продать' if x['side'] < 0 else 'купить'} {kind[x['type']]} {level(x['strike'])} по {price}")
     gain = c["credit"] - c["fee"]
     out += [f"Получаете {usd(c['credit'] * m)}, комиссия {usd(c['fee'] * m)}.",
             f"Больше всего можно заработать {usd(gain * m)}, потерять {usd(c['risk'] * m)} ({pct(share)} счёта).",
-            f"В плюсе, если {day_name(c['exp'], tz)} в {at:%H:%M} {coin} будет между {ru(c['k'][1] - gain)} и {ru(c['k'][1] + gain)}.",
+            f"В плюсе, если {day_name(c['exp'], tz)} в {at:%H:%M} {coin} будет между {level(c['k'][1] - gain)} и {level(c['k'][1] + gain)}.",
             f"Биржа заблокирует в залог около ${ru(c['deposit'] * m)}."]
-    if c["least"]:
-        out.append(f"OKX не ответила, цены с Deribit. Там сделка от {coins(c['least'])} {coin}.")
-    thin = [ru(x["strike"]) for x in c["legs"] if x["depth"] is not None and x["depth"] < n]
+    if why:
+        out.append(f"Цены с {c['venue']}, потому что {why}." + (f" Там сделка от {coins(c['least'])} {coin}." if c["least"] else ""))
+    thin = [level(x["strike"]) for x in c["legs"] if x["depth"] is not None and x["depth"] < n]
     if thin:
-        out.append(f"В стакане мало заявок на страйках {', '.join(thin)}.")
+        out.append(f"В стакане мало заявок на страйках {', '.join(dict.fromkeys(thin))}.")
     return out
 
 
@@ -348,50 +429,43 @@ def daily(cfg, st, now):
         value = outcome(tr, tr["settle"])
         tr["result"], tr["share"], news = value * tr["size"] * tr["n"], value / tr["risk"], True
         blocks.append(f"<b>{tr['coin']}: сделка до {day_name(tr['exp'], tz)} закрыта, {usd(tr['result'], True)}</b>\n"
-                      f"Цена экспирации {ru(tr['settle'])}, результат {pct(tr['share'], True)} от риска.")
+                      f"Цена экспирации {level(tr['settle'])}, результат {pct(tr['share'], True)} от риска.")
 
-    for coin in COINS:
-        held = next((t for t in st["trades"] if t["coin"] == coin and "result" not in t), None)
+    for index, members in GROUPS.items():
         try:
-            days = volatility(coin, now, st["dvol"])
+            days = volatility(index, now, st["dvol"])
             r = rank(days, today)
+            dear, about = r > THRESHOLD, f"DVOL {index} {ru(days[today], 1)}, выше, чем в {pct(r, n=1)} дней года (порог {pct(THRESHOLD)})."
         except NoData as e:
-            whole = False
-            blocks.append(f"<b>{coin}</b>: нет индекса волатильности ({e}), сигнала сегодня не будет.")
-            continue
-        level = f"DVOL {ru(days[today], 1)}, выше, чем в {pct(r, n=1)} дней года (порог {pct(THRESHOLD)})."
-        dear = r > THRESHOLD
-        if not dear and not held:
-            blocks.append(f"<b>{coin}</b>: сигнала нет. {level}")
-            continue
-        ch, why = None, None
-        for name in ([held["venue"]] if held else list(CHAINS)):
-            try:
-                ch = CHAINS[name](coin)
-                break
-            except NoData as e:
-                why = why or e
-        whole = whole and ch is not None
-        if held:
-            value = mark(held, ch) if ch else None
-            state = f"сейчас {usd(value * held['size'] * held['n'], True)}" if value is not None else "текущей цены нет"
-            blocks.append(f"<b>{coin}</b>: открыта сделка до {day_name(held['exp'], tz)}, {state}. {level}")
-            continue
-        try:
-            if not ch:
-                raise why
-            c = butterfly(ch, now)
-        except NoData as e:
-            later = next((d for d in range(1, 8) if ch and any(fits(x, today + d) for x in ch["exp"])), None)
-            tail = f"Подходящий срок появится {WEEKDAYS[(today + later + 3) % 7]}." if later and "срока" in str(e) else f"Сделку не собрать: {e}."
-            blocks.append(f"<b>{coin}</b>: волатильность дорогая. {level} {tail}")
-            continue
-        account = totals(cfg, st["trades"])[1]
-        n = max(1, int(account * cfg["risk_pct"] / 100 / (c["risk"] * SIZE[coin])))
-        share = c["risk"] * SIZE[coin] * n / account if account > 0 else 1
-        st["trades"].append(dict(c, coin=coin, size=SIZE[coin], n=n, opened=now, dvol=days[today], rank=r))
-        news = True
-        blocks.append("\n".join([f"<b>{coin}: сигнал, волатильность дорогая</b>", level, *signal_text(coin, c, n, share, tz)]))
+            whole, dear, about = False, False, f"Нет индекса волатильности ({e})."
+        blocks.append(f"<b>{'Волатильность дорогая' if dear else ', '.join(members) + ': сигнала нет'}.</b> {about}")
+        for coin in members:
+            held = next((t for t in st["trades"] if t["coin"] == coin and "result" not in t), None)
+            if held:
+                try:
+                    value = mark(held, CHAINS[held["venue"]](coin))
+                except NoData:
+                    whole, value = False, None
+                state = f"сейчас {usd(value * held['size'] * held['n'], True)}" if value is not None else "текущей цены нет"
+                blocks.append(f"<b>{coin}</b>: открыта сделка до {day_name(held['exp'], tz)}, {state}.")
+            elif dear:
+                c, why, answered = assemble(coin, now)
+                whole = whole and answered
+                if not c:
+                    blocks.append(f"<b>{coin}</b>: сделку не собрать. {why}.")
+                    continue
+                account, part = totals(cfg, st["trades"])[1], cfg.get("total_risk_pct", TOTAL_RISK) / 100
+                least = c["risk"] * SIZE[coin]
+                left = account * part - sum(t["risk"] * t["size"] * t["n"] for t in st["trades"] if "result" not in t)
+                if least > left:
+                    blocks.append(f"<b>{coin}</b>: сделку пропускаю. Даже наименьшая рискует {usd(least)}, "
+                                  f"а до предела {pct(part)} счёта на все сделки осталось {usd(max(0, left))}.")
+                    continue
+                n = max(1, int(min(account * part / len(VENUES), left) / least))
+                share = least * n / account
+                st["trades"].append(dict(c, coin=coin, size=SIZE[coin], n=n, opened=now, dvol=days[today], rank=r))
+                news = True
+                blocks.append("\n".join([f"<b>{coin}: сигнал</b>", *signal_text(coin, c, n, share, tz, why)]))
 
     done, account = totals(cfg, st["trades"])
     if done:
@@ -451,28 +525,37 @@ def cmd_setup(path, tz=0):
     if set(found) != {"token", "chat_id"} or found["token"].startswith("YOUR_"):
         raise SystemExit("NE NASHEL TOKEN TELEGRAMA V " + path)
     save("config.json", {"telegram_token": found["token"], "telegram_chat_id": found["chat_id"],
-                         "tz_hours": float(tz), "account_usd": 500, "risk_pct": 10})
+                         "tz_hours": float(tz), "account_usd": 500, "total_risk_pct": TOTAL_RISK})
     print("CONFIG OK")
+
+
+LATIN = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                 "a,b,v,g,d,e,e,zh,z,i,j,k,l,m,n,o,p,r,s,t,u,f,h,c,ch,sh,sch,,y,,e,yu,ya".split(",")))
+
+
+def latin(text):
+    return "".join(LATIN.get(c.lower(), c) for c in str(text)).encode("ascii", "replace").decode()
 
 
 def cmd_check(cfg, now, to_telegram):
     """Проверка источников и пробный расчёт. Журнал не меняется."""
     st, bad = load("state.json", {"trades": [], "dvol": {}}), 0
-    for name, probe in (("DVOL", lambda: volatility("BTC", now, {})), ("OKX", lambda: okx_chain("BTC")),
-                        ("DERIBIT", lambda: deribit_chain("BTC"))):
+    for name, probe in (("DVOL", lambda: volatility("BTC", now, {})), *((v.upper(), functools.partial(f, "BTC")) for v, f in CHAINS.items())):
         try:
             probe()
             print(name, "OK")
         except NoData as e:
             bad += 1
-            print(name, "NET:", ascii(str(e)))
+            print(name, "NET:", latin(e))
+    for coin in VENUES:  # что собралось бы сейчас, даже если сигнала нет
+        c, why, _ = assemble(coin, now)
+        print(coin, f"{c['venue']} {'/'.join(f'{k:g}' for k in c['k'])} cost {(c['spread'] + c['fee']) / c['risk']:.1%} of risk" if c else "NET: " + latin(why))
     text, _, _ = daily(cfg, st, now)
-    new = [t for t in st["trades"] if t["opened"] == now]
-    print("SIGNAL:", ", ".join(f"{t['coin']} {t['venue']} {'/'.join(f'{k:g}' for k in t['k'])}" for t in new) or "net")
+    print("SIGNAL:", ", ".join(t["coin"] for t in st["trades"] if t["opened"] == now) or "net")
     if to_telegram:
         send(cfg, "Проверка скрипта, в журнал это не записано.\n\n" + text)
         print("TELEGRAM OK")
-    return 1 if bad == 3 else 0
+    return 1 if bad == 1 + len(CHAINS) else 0
 
 
 def cmd_run(cfg):
@@ -502,7 +585,7 @@ def cmd_stats(cfg):
         m = t["size"] * t["n"]
         print(f"{date(t['opened'])} {t['coin']} do {date(t['exp'])} {'/'.join(f'{k:g}' for k in t['k'])} x{t['n']} {t['venue']}",
               f"credit {t['credit'] * m:.2f} max loss {t['risk'] * m:.2f}",
-              f"-> {t['settle']:.0f} result {t['result']:+.2f} USD ({t['share']:+.0%} of risk)" if "result" in t else "OPEN")
+              f"-> {t['settle']:.6g} result {t['result']:+.2f} USD ({t['share']:+.0%} of risk)" if "result" in t else "OPEN")
     done, account = totals(cfg, st["trades"])
     if done:
         print(f"closed {len(done)}, wins {sum(t['result'] > 0 for t in done)}, mean {sum(t['share'] for t in done) / len(done):+.1%} of risk,",
@@ -538,4 +621,4 @@ if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
     except NoData as e:
-        sys.exit("OSHIBKA: " + ascii(str(e)))
+        sys.exit("OSHIBKA: " + latin(e))
